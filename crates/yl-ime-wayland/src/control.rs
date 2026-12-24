@@ -6,14 +6,16 @@
 //! 指令是一行纯文本：
 //!
 //! ```text
-//! toggle                切换中英文
-//! menu <x> <y> <edge>   弹出外观设置浮层
-//! state                 回报当前状态（状态栏刚起来时对表用）
+//! toggle                                 切换中英文
+//! menu <x> <y> <edge> <inset> <reserve>  弹出外观设置浮层
+//! state                                  回报当前状态（状态栏刚起来时对表用）
 //! ```
 //!
-//! `menu` 的两个坐标不是屏幕绝对位置，而是「贴着哪条边、离边多远」：状态栏知道
-//! 图标的位置，却未必知道屏幕尺寸（竖条只知屏高），换算成绝对位置由输入法用
-//! 自己的 output 尺寸完成。
+//! `menu` 的坐标不是屏幕绝对位置，而是「贴着哪条边、离边多远」：状态栏知道图标
+//! 的位置，却未必知道屏幕尺寸（竖条只知屏高），换算成绝对位置由输入法用自己的
+//! output 尺寸完成。`inset` 是浮层与屏幕边缘的最小留白，状态栏按自己的侧边距给，
+//! 浮层贴右边时才能和状态栏的面板对齐。`reserve` 是状态栏在贴靠边让出的独占区
+//! 厚度：layer 边距从可用区边缘量起，屏幕坐标要先扣掉这一圈。
 
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, RawFd};
@@ -27,6 +29,12 @@ const STATE_NAME: &str = "yl-ime.state";
 
 /// 读一条指令的上限；超时仅用于防止连接被挂住不放。
 const READ_TIMEOUT: Duration = Duration::from_millis(50);
+
+/// 指令里缺 `inset` 时的留白，与不带该字段的旧状态栏行为一致。
+const LEGACY_INSET: i32 = 8;
+
+/// 指令里缺 `reserve` 时不扣减：旧状态栏给的 `y` 本身就是边距。
+const LEGACY_RESERVE: i32 = 0;
 
 /// 状态栏贴靠的屏幕边，浮层从这条边向屏幕内排布。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,8 +63,15 @@ pub enum Command {
     /// 弹出外观设置浮层。
     ///
     /// `x` / `y` 是距 `edge` 的逻辑像素：上下栏的 `x` 为图标中心横坐标、`y` 为浮层
-    /// 离边距离；左右栏相反。
-    Menu { x: i32, y: i32, edge: Edge },
+    /// 离边距离；左右栏相反。`inset` 为浮层与屏幕边缘的最小留白，`reserve` 为状态栏
+    /// 在贴靠边让出的独占区厚度。
+    Menu {
+        x: i32,
+        y: i32,
+        edge: Edge,
+        inset: i32,
+        reserve: i32,
+    },
     /// 把当前状态写进状态文件。
     State,
 }
@@ -157,6 +172,15 @@ fn parse(text: &str) -> Option<Command> {
             x: parts.next()?.parse().ok()?,
             y: parts.next()?.parse().ok()?,
             edge: Edge::parse(parts.next().unwrap_or("top")),
+            // 老版本状态栏不带留白与独占区，沿用旧行为。
+            inset: parts
+                .next()
+                .and_then(|text| text.parse().ok())
+                .unwrap_or(LEGACY_INSET),
+            reserve: parts
+                .next()
+                .and_then(|text| text.parse().ok())
+                .unwrap_or(LEGACY_RESERVE),
         }),
         _ => None,
     }
@@ -171,28 +195,34 @@ mod tests {
         assert_eq!(parse("toggle\n"), Some(Command::Toggle));
         assert_eq!(parse("state\n"), Some(Command::State));
         assert_eq!(
-            parse("menu 12 34 top\n"),
+            parse("menu 12 34 top 12 34\n"),
             Some(Command::Menu {
                 x: 12,
                 y: 34,
-                edge: Edge::Top
+                edge: Edge::Top,
+                inset: 12,
+                reserve: 34
             })
         );
-        // 缺省边按顶栏处理。
+        // 缺省边按顶栏处理，缺省留白与独占区沿用旧值。
         assert_eq!(
             parse("menu 12 34\n"),
             Some(Command::Menu {
                 x: 12,
                 y: 34,
-                edge: Edge::Top
+                edge: Edge::Top,
+                inset: LEGACY_INSET,
+                reserve: LEGACY_RESERVE
             })
         );
         assert_eq!(
-            parse("menu 12 34 right\n"),
+            parse("menu 12 34 right 12 0\n"),
             Some(Command::Menu {
                 x: 12,
                 y: 34,
-                edge: Edge::Right
+                edge: Edge::Right,
+                inset: 12,
+                reserve: 0
             })
         );
         // 缺任一坐标即整条作废，位置错误不如不弹。

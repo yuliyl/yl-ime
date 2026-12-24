@@ -688,13 +688,13 @@ impl App {
         (width, height)
     }
 
-    /// 浮层与屏幕边缘的最小间距。
-    fn clamp_to(&self, at: i32, size: i32, screen: i32) -> i32 {
-        const EDGE: i32 = 8;
+    /// 把浮层夹回屏幕内，四周至少留 `inset`。留白由状态栏给：浮层贴右缘时
+    /// 要和状态栏自己的面板一样，离屏幕边留出同样的侧边距。
+    fn clamp_to(&self, at: i32, size: i32, screen: i32, inset: i32) -> i32 {
         if screen <= 0 {
-            return at.max(EDGE);
+            return at.max(inset);
         }
-        at.clamp(EDGE, (screen - size - EDGE).max(EDGE))
+        at.clamp(inset, (screen - size - inset).max(inset))
     }
 
     /// 状态栏发来的指令，业务逻辑在此落地。
@@ -702,7 +702,13 @@ impl App {
         match command {
             Command::Toggle => self.toggle_language(qh),
             // 再点一次收起：右键既是打开也是关闭。
-            Command::Menu { x, y, edge } => {
+            Command::Menu {
+                x,
+                y,
+                edge,
+                inset,
+                reserve,
+            } => {
                 if self.panel.as_ref().is_some_and(Panel::is_closing) {
                     // 收起途中再点：弹簧原路折返。
                     if let Some(panel) = self.panel.as_mut() {
@@ -712,7 +718,7 @@ impl App {
                     // 表面存在即视为打开中。
                     self.close_settings();
                 } else {
-                    self.open_settings(qh, x, y, edge);
+                    self.open_settings(qh, x, y, edge, inset, reserve);
                 }
             }
             Command::State => control::write_state(self.chinese),
@@ -722,8 +728,17 @@ impl App {
     /// 在状态栏图标旁弹出外观设置浮层。
     ///
     /// `(x, y)` 是「贴着 `edge` 离边多远」而非绝对坐标，这里用自身 output 尺寸
-    /// 换算成左上角位置并夹回屏幕内。
-    fn open_settings(&mut self, qh: &QueueHandle<Self>, x: i32, y: i32, edge: Edge) {
+    /// 换算成左上角位置，再用 `inset` 夹回屏幕内。`reserve` 是状态栏让出的独占区
+    /// 厚度，屏幕坐标扣掉它才是 layer 边距。
+    fn open_settings(
+        &mut self,
+        qh: &QueueHandle<Self>,
+        x: i32,
+        y: i32,
+        edge: Edge,
+        inset: i32,
+        reserve: i32,
+    ) {
         let (Some(compositor), Some(shell)) = (self.compositor.clone(), self.layer_shell.clone())
         else {
             eprintln!("yl-ime: 合成器不支持 wlr-layer-shell，外观设置弹不出来");
@@ -750,11 +765,19 @@ impl App {
         let logical_width = (width / scale.max(1) as u32) as i32;
         let logical_height = (height / scale.max(1) as u32) as i32;
         let (screen_width, screen_height) = self.screen_size();
+        // layer 边距从可用区边缘量起：栏贴在哪条边，那条边的可用区就缩了一圈，
+        // 只有从这条边量的坐标要扣掉。表面按左上角锚定，只关心上、左两个边距。
         let (left, top) = match edge {
-            Edge::Top => (x - logical_width / 2, y),
-            Edge::Bottom => (x - logical_width / 2, screen_height - y - logical_height),
-            Edge::Left => (x, y - logical_height / 2),
-            Edge::Right => (screen_width - x - logical_width, y - logical_height / 2),
+            Edge::Top => (x - logical_width / 2, y - reserve),
+            Edge::Bottom => (
+                x - logical_width / 2,
+                screen_height - y - logical_height,
+            ),
+            Edge::Left => (x - reserve, y - logical_height / 2),
+            Edge::Right => (
+                screen_width - x - logical_width,
+                y - logical_height / 2,
+            ),
         };
         // 抽屉从贴边一侧推入：挂顶栏下方则自上而下，右侧弹出则自右向左。
         let slide = match edge {
@@ -763,8 +786,9 @@ impl App {
             Edge::Left => Slide::Right,
             Edge::Right => Slide::Left,
         };
-        let left = self.clamp_to(left, logical_width, screen_width);
-        let top = self.clamp_to(top, logical_height, screen_height);
+        let left = self.clamp_to(left, logical_width, screen_width, inset);
+        // 纵向不另留白：上缘位置已由状态栏的边距给出，再夹一圈会和面板错开。
+        let top = self.clamp_to(top, logical_height, screen_height, 0);
         // 每次打开新建表面、收起即销毁，避开复用表面时「attach 空 buffer 后
         // configure 不再来」的时序。
         self.panel = Some(Panel::create(&compositor, &shell, qh));

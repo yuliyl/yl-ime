@@ -1,7 +1,7 @@
 //! 候选窗外观设置浮层。
 //!
-//! 四样可调：面板底色、选中块底色、不透明度、字号。两种底色各一排色板，点击即
-//! 生效；不透明度与字号各一条滑杆，拖动实时生效。
+//! 四样可调：面板底色、候选色、不透明度、字号。两种底色各一排色板，点击即生效；
+//! 不透明度与字号各一条滑杆，拖动实时生效。
 //!
 //! 浮层用当前底色绘制，所见即候选窗最终效果，无需额外预览；文字与轨道颜色按
 //! 底色亮度反算，深色底同样可读。
@@ -20,7 +20,7 @@ pub const PRESETS: [[u8; 3]; 6] = [
     [30, 41, 59],
 ];
 
-/// 选中块底色预设。第 0 格是 `None`，表示跟随面板底色自动推导。
+/// 候选色预设。第 0 格是 `None`，表示跟随面板底色自动推导。
 pub const ACCENT_PRESETS: [Option<[u8; 3]>; 6] = [
     None,
     Some([201, 153, 60]),
@@ -40,7 +40,7 @@ const SWATCH_GAP: f32 = 10.0;
 /// 每排色板的格数。
 const SWATCH_COLS: usize = PRESETS.len();
 /// 两排色板各自的标签。
-const SWATCH_LABELS: [&str; 2] = ["面板底色", "选中色"];
+const SWATCH_LABELS: [&str; 2] = ["面板底色", "候选色"];
 const GAP_SWATCH: f32 = 18.0;
 const LABEL_H: f32 = 20.0;
 const GAP_LABEL: f32 = 8.0;
@@ -277,7 +277,7 @@ impl Settings {
             Self::draw_swatch(
                 &mut bitmap,
                 self.layout.swatches[index],
-                SwatchFill::Solid(color),
+                color,
                 hover == Some(Hit::Swatch(index)) && !dragging,
                 *preset == theme.bg,
                 &ink,
@@ -285,19 +285,15 @@ impl Settings {
             );
         }
 
+        // 第 0 格跟随面板底色：它画的是当前自动推导结果，随第一排变化，与固定
+        // 预设靠颜色本身区分，不再叠标记。
         let auto = theme.auto_accent();
-        let auto_color = crate::Color::from_rgba(auto[0], auto[1], auto[2], 255);
         for (index, preset) in ACCENT_PRESETS.iter().enumerate() {
-            let fill = match preset {
-                Some(rgb) => {
-                    SwatchFill::Solid(crate::Color::from_rgba(rgb[0], rgb[1], rgb[2], 255))
-                }
-                None => SwatchFill::Follow(auto_color),
-            };
+            let rgb = preset.unwrap_or(auto);
             Self::draw_swatch(
                 &mut bitmap,
                 self.layout.accents[index],
-                fill,
+                crate::Color::from_rgba(rgb[0], rgb[1], rgb[2], 255),
                 hover == Some(Hit::AccentSwatch(index)) && !dragging,
                 theme.accent_rgb == *preset,
                 &ink,
@@ -341,7 +337,7 @@ impl Settings {
     fn draw_swatch(
         bitmap: &mut Bitmap,
         rect: Rect,
-        fill: SwatchFill,
+        color: u32,
         hovered: bool,
         selected: bool,
         ink: &Ink,
@@ -359,7 +355,7 @@ impl Settings {
                 ring,
             );
         }
-        paint_swatch_fill(bitmap, x, y, size, fill);
+        bitmap.fill_round_rect(x, y, size, size, size / 2.0, color);
     }
 
     /// 一条滑杆：胶囊轨道、已填充段、竖条滑块。
@@ -410,43 +406,6 @@ impl Settings {
             (handle_w / 2.0 - 1.0).max(0.0),
             ink.knob,
         );
-    }
-}
-
-/// 色板内部的画法。
-#[derive(Clone, Copy)]
-enum SwatchFill {
-    /// 纯色块。
-    Solid(u32),
-    /// 跟随面板底色自动推导：实心圆上叠一颗四角星，与固定预设区分。
-    Follow(u32),
-}
-
-/// 实心圆；`Follow` 再叠一颗对比色四角星。
-fn paint_swatch_fill(bitmap: &mut Bitmap, x: f32, y: f32, size: f32, fill: SwatchFill) {
-    let (color, star) = match fill {
-        SwatchFill::Solid(color) => (color, false),
-        SwatchFill::Follow(color) => (color, true),
-    };
-    bitmap.fill_round_rect(x, y, size, size, size / 2.0, color);
-    if star {
-        let (cx, cy) = (x + size / 2.0, y + size / 2.0);
-        let ink = contrast_ink(color);
-        let (long, short) = (size * 0.32, size * 0.09);
-        bitmap.fill_triangle((cx, cy - long), (cx + short, cy), (cx, cy + long), ink);
-        bitmap.fill_triangle((cx, cy - long), (cx - short, cy), (cx, cy + long), ink);
-    }
-}
-
-/// 叠在色块上的图形取对比色：亮块用深墨，暗块用浅墨。
-fn contrast_ink(color: u32) -> u32 {
-    let r = ((color >> 16) & 0xff) as f32;
-    let g = ((color >> 8) & 0xff) as f32;
-    let b = (color & 0xff) as f32;
-    if 0.2126 * r + 0.7152 * g + 0.0722 * b >= 140.0 {
-        crate::Color::from_rgba(29, 27, 32, 255)
-    } else {
-        crate::Color::from_rgba(240, 238, 244, 255)
     }
 }
 
@@ -517,15 +476,6 @@ mod tests {
             }
             seen.push(*preset);
         }
-    }
-
-    /// 叠在色块上的图形随色块明暗翻转。
-    #[test]
-    fn contrast_ink_flips_with_lightness() {
-        let dark = crate::Color::from_rgba(29, 27, 32, 255);
-        let light = crate::Color::from_rgba(240, 238, 244, 255);
-        assert_eq!(contrast_ink(crate::Color::from_rgba(243, 237, 247, 255)), dark);
-        assert_eq!(contrast_ink(crate::Color::from_rgba(24, 26, 32, 255)), light);
     }
 
     #[test]

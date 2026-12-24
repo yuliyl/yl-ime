@@ -89,8 +89,10 @@ impl Panel {
         self.layer.set_keyboard_interactivity(
             zwlr_layer_surface_v1::KeyboardInteractivity::None,
         );
-        // 负的独占区：浮层压在其它窗口上，但不让合成器缩别人的可用区域。
-        self.layer.set_exclusive_zone(-1);
+        // 0 表示不预留空间，但仍在可用区内排布：边距从状态栏切走一圈后的边缘量起，
+        // 才和状态栏自己的浮层落在同一条线上。-1 会改为按屏幕边缘摆，上边距少扣
+        // 那一圈，浮层就压到栏上。
+        self.layer.set_exclusive_zone(0);
         self.layer.set_size(width, height);
         // 锚点是左上角，只有上边距与左边距有意义。
         self.layer.set_margin(y, 0, 0, x);
