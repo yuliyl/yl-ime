@@ -1,7 +1,7 @@
-//! 一块朴素的内存位图，加上三个真正需要的图元：圆角矩形、实心三角形与字形覆盖度。
+//! 内存位图与绘制所需的图元：圆角矩形、实心三角形、字形覆盖度。
 //!
-//! 颜色统一用预乘 ARGB（0xAARRGGBB），这样叠加只需要一次乘加，
-//! 也正好是 wl_shm 上 Argb8888 期望的字节序。
+//! 颜色用预乘 ARGB（0xAARRGGBB）：叠加只需一次乘加，也正是 wl_shm 上
+//! Argb8888 期望的字节序。
 
 pub struct Bitmap {
     pub width: u32,
@@ -24,8 +24,7 @@ impl Bitmap {
 
     /// 把整块内容平移 `(dx, dy)` 像素，返回同尺寸的新位图。
     ///
-    /// 抽屉进出场时内容沿滑动轴整体平移，移出边界的部分直接裁掉：表面尺寸
-    /// 不变，裁切由位图边界自然完成，和状态栏抽屉一个做法。
+    /// 移出边界的部分直接裁掉：表面尺寸不变，裁切由位图边界完成。
     pub fn shifted(&self, dx: i32, dy: i32) -> Bitmap {
         if dx == 0 && dy == 0 {
             return Self {
@@ -111,8 +110,8 @@ impl Bitmap {
 
     /// 贴着左边缘的强调条，上下撑满整条面板。
     ///
-    /// 形状是「细条 ∩ 面板圆角」：直接画一条满高的细条，左上左下两个圆角处
-    /// 会戳到面板外面；裁一刀就自然顺着圆角收进去，和 Win11 候选窗那条线一样。
+    /// 形状取「细条 ∩ 面板圆角」：满高细条会在面板两个圆角处戳到外面，
+    /// 按面板圆角裁切才能顺着边缘收进去。
     pub fn fill_left_stripe(&mut self, bar: f32, radius: f32, color: u32) {
         if bar <= 0.0 {
             return;
@@ -149,10 +148,9 @@ impl Bitmap {
         }
     }
 
-    /// 实心三角形，三个顶点顺时针、逆时针给都行。
+    /// 实心三角形，顶点顺序不限。
     ///
-    /// 每个像素用 4×4 子采样算覆盖率：候选窗尾部那对小箭头只有几像素宽，
-    /// 不做子采样的话斜边会一路台阶。
+    /// 每像素 4×4 子采样：尾部箭头只有几像素宽，否则斜边会出台阶。
     pub fn fill_triangle(
         &mut self,
         a: (f32, f32),
@@ -288,7 +286,7 @@ mod tests {
         assert!(bitmap.pixels.iter().all(|p| *p == 0xff0a141e));
     }
 
-    /// 强调条贴左边框、上下撑满，但两个圆角处不该戳出面板。
+    /// 强调条贴左边框撑满，圆角处不越出面板。
     #[test]
     fn left_stripe_hugs_the_edge_within_rounded_corners() {
         let mut bitmap = Bitmap::new(40, 32);
@@ -325,7 +323,7 @@ mod tests {
         assert_eq!(Color::scale(0xff102030, 0.0), 0);
     }
 
-    /// 平移只搬内容，尺寸不变，移出边界的那部分被裁掉、不会绕回来。
+    /// 平移只搬内容：尺寸不变，移出边界的像素被裁掉。
     #[test]
     fn shifting_keeps_size_and_clips() {
         let mut bitmap = Bitmap::new(4, 4);

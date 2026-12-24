@@ -1,8 +1,7 @@
 //! 引擎主体：一次输入 -> 一次候选刷新，状态全部留在本结构里。
 //!
-//! 匹配规则（比「全拼 / 简拼」两种独立模式更宽松，也更接近主流输入法）：
-//! 词库中一条词的每个音节，都可以用「完整音节」或「音节前缀（至少 1 个字母）」
-//! 去消费输入；输入必须被完整消费；词库中没被消费到的音节算「缺省音节」。
+//! 匹配规则比「全拼 / 简拼」两种独立模式更宽松：词库中每个音节可用完整音节或
+//! 至少 1 个字母的前缀消费输入，输入须被完整消费，未消费的音节算缺省音节。
 //! 于是 "nihao"、"nih"、"nh"、"n" 都能命中「你好」，只是排序不同。
 
 use crate::dict::{Dict, BEST_DEPTH};
@@ -89,8 +88,8 @@ impl Engine {
 
     /// 组字串的展示形式：按音节插 `'` 分隔，如 `zhe'shi'yi'ge'ren`。
     ///
-    /// 输入未完成时末尾残段照常显示（`zhe's`），不会因为切不开就整串消失。
-    /// 这个串只用于 preedit 显示，匹配与上屏仍用 `buffer()` 的原始字母。
+    /// 末尾残段照常显示（`zhe's`），不会因切不开而整串消失。此串只用于 preedit，
+    /// 匹配与上屏仍用 `buffer()` 的原始字母。
     pub fn preedit(&self) -> String {
         if self.buffer.is_empty() {
             return String::new();
@@ -108,8 +107,7 @@ impl Engine {
 
     /// 当前这一页的候选。
     ///
-    /// 引擎内部握着整份候选池，对外只交出一页：候选窗、数字键选词、上下
-    /// 移动都是页内语义，翻页改的是页号。
+    /// 引擎持整份候选池，对外只交出一页：选词与移动都是页内语义，翻页只改页号。
     pub fn candidates(&self) -> &[Candidate] {
         let start = self.page_start();
         let end = (start + self.limit).min(self.candidates.len());
@@ -121,7 +119,7 @@ impl Engine {
         (self.page * self.limit).min(self.candidates.len())
     }
 
-    /// 一共有几页；没有候选时算一页，免得调用方到处判空。
+    /// 一共有几页；无候选时算一页，调用方无需判空。
     pub fn page_count(&self) -> usize {
         self.candidates.len().div_ceil(self.limit).max(1)
     }
@@ -143,7 +141,7 @@ impl Engine {
         self.dict.len()
     }
 
-    /// 吃掉一个可组字的字符。返回 false 表示引擎不想要这个字符（前端应原样放行）。
+    /// 输入一个字母。返回 `false` 表示引擎不接受该字符，前端应原样放行。
     pub fn push_letter(&mut self, c: char) -> bool {
         let is_letter = c.is_ascii_alphabetic();
         if !is_letter {
@@ -160,7 +158,7 @@ impl Engine {
         true
     }
 
-    /// 退格。返回 false 表示没有可删的内容，前端应把按键放行给应用。
+    /// 退格。返回 `false` 表示无可删内容，前端应放行给应用。
     pub fn backspace(&mut self) -> bool {
         if self.buffer.pop().is_none() {
             return false;
@@ -201,8 +199,7 @@ impl Engine {
         self.turn_page(-1);
     }
 
-    /// 翻页不绕回：到第一页就不再往前，到最后一页就不再往后。
-    /// 候选窗尾部的箭头在到头时会灰掉，这时候按键也该什么都不做。
+    /// 翻页不绕回：到首尾页不再移动，此时尾部箭头也已灰掉，按键应无效果。
     fn turn_page(&mut self, delta: isize) {
         if self.candidates.is_empty() {
             return;
@@ -296,8 +293,7 @@ impl Engine {
         }
     }
 
-    /// 收集某节点下所有结束的词条。浅层节点直接用它预存的高频候选，
-    /// 深层子树本来就很窄，现场遍历即可。
+    /// 收集某节点下所有结束的词条：浅层节点用预存的高频候选，深层子树现场遍历。
     fn collect(&self, node: u32, abbrev: u16, hits: &mut Vec<(Rank, u32)>) {
         let depth = self.dict.depth(node);
         if depth <= BEST_DEPTH {
@@ -372,11 +368,8 @@ impl Engine {
 
     /// 兜底候选：把输入切成音节，每个音节取最高频的若干单字，再组合成词。
     ///
-    /// 生成顺序是「首选组合 -> 逐个替换靠后的音节」，这样 `zheshi`
-    /// 会先出「这是」，再出「这事」「这时」…
-    ///
-    /// 末尾允许是残段：`ranh` 里的 `h` 还没打成音节，就从所有 h 开头的
-    /// 音节里挑高频单字来拼，这样打到一半候选窗也是满的，不会只剩一条。
+    /// 生成顺序为「首选组合 -> 逐个替换靠后的音节」：`zheshi` 先出「这是」，
+    /// 再出「这事」「这时」。末尾允许残段（`ranh` 的 `h`），打到一半候选窗仍满。
     fn composed_candidates(&self, input: &[u8], need: usize) -> Vec<Candidate> {
         let parts = self.syllables.split_prefix(input);
         if parts.is_empty() {
@@ -389,7 +382,7 @@ impl Engine {
             let bytes = &input[start..start + len];
             let singles = match self.syllables.index_of_bytes(bytes) {
                 Some(syllable) => self.top_singles(syllable, 3),
-                // 只有末尾才可能是残段：中间那段拼不成音节，说明整串拼不出来。
+                // 只有末段可能是残段；中间段拼不成音节说明整串拼不出来。
                 None if i + 1 == parts.len() => {
                     partial = true;
                     self.top_singles_with_prefix(bytes, 3)
@@ -508,7 +501,7 @@ mod tests {
         assert_eq!(top(&e).first(), Some(&"你好"));
     }
 
-    /// 末尾音节只剩首字母时也要有满屏候选，不能只出一条词。
+    /// 末尾音节只剩首字母时仍要有满屏候选。
     #[test]
     fn trailing_initial_still_fills_the_page() {
         let mut e = Engine::new(PAGE);
@@ -533,7 +526,7 @@ mod tests {
         assert_eq!(top(&e).first(), Some(&"合适"));
     }
 
-    /// 用户点名要能打出来的几个词，`heshi` 的整份候选池里都得有。
+    /// 点名要能打出的几个词须出现在 `heshi` 的整份候选池中。
     #[test]
     fn he_shi_family_words_are_reachable() {
         let mut e = engine();
@@ -712,7 +705,7 @@ mod tests {
         assert!(per_key.as_micros() < 3000, "每次按键 {per_key:?} 太慢");
     }
 
-    /// 一页最多 `PAGE` 个：候选窗一页就画这么多，翻页才有意义。
+    /// 一页最多 `PAGE` 个，与候选窗一页的画法一致。
     #[test]
     fn page_holds_at_most_one_screen() {
         let mut e = Engine::new(PAGE);

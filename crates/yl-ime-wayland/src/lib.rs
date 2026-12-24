@@ -1,8 +1,7 @@
 //! Wayland 前端。
 //!
-//! 只依赖标准 Wayland 协议（input-method-v2 / virtual-keyboard-v1），
-//! 因此 niri、sway、KWin 之类实现了这些协议的合成器都能直接跑，
-//! 不需要任何合成器私有接口，也不需要 X11。
+//! 只用 input-method-v2 与 virtual-keyboard-v1：实现了这两个协议的合成器
+//! （niri、sway、KWin 等）都能直接跑，不依赖私有接口，也不需要 X11。
 
 mod app;
 mod config;

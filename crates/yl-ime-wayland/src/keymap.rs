@@ -1,8 +1,7 @@
 //! 把合成器下发的 keymap 编译成 xkbcommon 状态机。
 //!
-//! 输入法自己也得有一套键盘状态：Shift 有没有按着、这个键当前对应哪个
-//! 字符、Ctrl 是不是组合键的一部分——这些都只有 xkb 的布局与修饰键语义
-//! 才能回答，光靠 Wayland 给的原始 keycode 是答不出来的。
+//! 输入法同样需要键盘状态：Shift 是否按住、当前键对应哪个字符、是否属于组合键，
+//! 这些只有 xkb 的布局与修饰键语义能回答，原始 keycode 不足以判断。
 
 use std::io;
 use std::os::fd::OwnedFd;
@@ -18,8 +17,8 @@ pub struct Keyboard {
 }
 
 impl Keyboard {
-    /// 合成器给的是 `xkb_v1` 纯文本 keymap；其它格式直接放弃，
-    /// 此时前端会退回「所有按键原样放行」。
+    /// 合成器下发 `xkb_v1` 纯文本 keymap；其它格式直接放弃，前端退回「全部按键
+    /// 原样放行」。
     pub fn new(
         format: wl_keyboard::KeymapFormat,
         fd: OwnedFd,
@@ -80,10 +79,9 @@ impl Keyboard {
 
     /// Caps Lock 是否锁着。
     ///
-    /// 锁着时前端该当「英文大写」处理：不吃键、不组字，按键原样回灌；
-    /// 应用自己的键盘状态里 Lock 也是锁着的，于是打出来的就是大写字母。
-    /// 认 `Lock` 这个修饰名而不是写死位掩码，键位表里把 Caps Lock 改成
-    /// Ctrl 的用户会自动落到「没有大写锁定」这一支。
+    /// 锁着时前端按英文大写处理：不吃键、不组字，按键原样回灌，应用侧同样处于
+    /// 锁定状态，落地即大写字母。按修饰名 `Lock` 判断而非写死位掩码，键位表里把
+    /// Caps Lock 改成 Ctrl 的用户会自动落入「无大写锁定」分支。
     pub fn caps_lock(&self) -> bool {
         self.state
             .mod_name_is_active("Lock", xkb::STATE_MODS_EFFECTIVE)

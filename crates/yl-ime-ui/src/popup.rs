@@ -1,12 +1,10 @@
 //! 候选窗排版与绘制。
 //!
-//! 布局是「│1.候选 2.候选 … │ ◀ ▶」：最前面一条强调竖线贴着左边框、上下
-//! 撑满，尾部一条细分隔线再跟一对实心三角箭头，到头的方向灰掉，和 Win11 一致。
-//! 选中的候选刷成强调色的圆角块。
+//! 布局为「│1.候选 2.候选 … │ ◀ ▶」：左端一条强调竖线贴边撑满，尾部一条
+//! 细分隔线加一对实心箭头，到头的方向灰掉；选中的候选刷成强调色圆角块。
 //!
-//! 组字串（拼音）不画在候选窗里：它通过 `set_preedit_string` 交给应用，
-//! 由应用画在光标处的文本流里，候选窗只管候选，这和 Win11 的行为一致。
-//! 宽度跟着内容走：一页有几个候选就排几个，词长多少窗就有多宽，和 Win11 一样。
+//! 组字串不画在候选窗里，经 `set_preedit_string` 交给应用画在光标处的文本流中。
+//! 宽度随内容伸缩：一页排几个候选、词有多长，窗就多宽。
 
 use std::path::Path;
 
@@ -14,7 +12,7 @@ use crate::canvas::{Bitmap, Color};
 use crate::font::{FontError, Fonts};
 use crate::theme::Theme;
 
-/// 尾部那对翻页箭头要知道自己在第几页、一共几页，才画得出灰态。
+/// 翻页箭头的灰态依据：当前页号与总页数。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pages {
     /// 当前页号，从 0 开始。
@@ -38,7 +36,7 @@ impl Pages {
     }
 }
 
-/// 左侧强调条的宽度，和通知卡的强调条同一厚度。
+/// 左侧强调条的宽度。
 const STRIPE_W: f32 = 4.0;
 /// 强调条与第一个候选之间的间距。
 const STRIPE_GAP: f32 = 10.0;
@@ -75,10 +73,7 @@ impl Popup {
         self.theme = theme;
     }
 
-    /// 渲染候选窗；没有候选时返回 `None`（前端据此隐藏候选窗）。
-    ///
-    /// `selected` 是当前高亮的候选下标，`pages` 决定尾部那对箭头谁灰谁亮。
-    /// 拼音不在这里画，见模块注释。
+    /// 渲染候选窗；没有候选时返回 `None`，前端据此隐藏候选窗。
     pub fn render(
         &mut self,
         candidates: &[&str],
@@ -130,8 +125,7 @@ impl Popup {
         // 竖线贴边，候选从它右侧的间距之后开始排。
         let lead = stripe + stripe_gap;
 
-        // 宽度跟着内容走：这一页给来几个候选就排几个，不截断也不设上限，
-        // 和 Win11 一样——一页固定七个，词长了窗就跟着变宽。
+        // 宽度随内容：一页排几个候选、词有多长，窗就多宽，不截断也不设上限。
         let mut width = lead + tail + pad;
         for (index, cell) in cells.iter().enumerate() {
             width += cell.width + if index == 0 { 0.0 } else { gap };
@@ -151,8 +145,7 @@ impl Popup {
             theme.panel,
         );
 
-        // 最前面那条竖线贴着左边框、上下撑满，和 Win11 一样；圆角顺着面板
-        // 收进去，否则直上直下的细条会在两个角戳出面板外面。
+        // 竖线贴左边框撑满，圆角处按面板圆角裁切，否则会戳出面板。
         bitmap.fill_left_stripe(stripe, radius, theme.stripe);
 
         let baseline = pad + ascent;
@@ -232,7 +225,7 @@ fn badge_text(index: usize) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// 序号必须是 1..9，而不是 u8 的十进制写法（曾经画成 49..57）。
+    /// 序号是 1..=9 的字符，不是 keycode 的十进制写法。
     #[test]
     fn badges_count_from_one() {
         assert_eq!(badge_text(0).as_deref(), Some("1"));
@@ -247,7 +240,7 @@ mod tests {
         assert!(popup.render(&[], None, Pages::ONE, 1.0).is_none());
     }
 
-    /// 一页七个、窗宽随内容伸缩：长候选不该被截掉，宽度也不设上限。
+    /// 窗宽随内容伸缩：长候选不截断，也不设上限。
     #[test]
     fn width_follows_content_without_cap() {
         let mut popup = Popup::new(Theme::default()).expect("加载系统字体");
@@ -267,7 +260,7 @@ mod tests {
         assert_eq!(one.height, page.height, "高度不应随候选数量变化");
     }
 
-    /// 箭头灰态只看页号：第一页没有上一页，最后一页没有下一页。
+    /// 箭头灰态只看页号。
     #[test]
     fn pages_gate_arrows() {
         assert!(!Pages::ONE.has_prev(), "只有一页时两个箭头都灰");
@@ -282,7 +275,7 @@ mod tests {
         assert!(!last.has_next(), "最后一页右箭头灰");
     }
 
-    /// 画了箭头、竖线之后宽度仍然贴合内容，箭头也不会被截掉。
+    /// 箭头与竖线都落在宽度内。
     #[test]
     fn tail_controls_fit_in_width() {
         let mut popup = Popup::new(Theme::default()).expect("加载系统字体");

@@ -1,9 +1,10 @@
-//! 配色与尺寸。默认走深色：近黑面板、白色候选文字、淡紫选中块。
-//! 候选窗宽度跟着内容走，组字串不画在窗里。
+//! 候选窗的配色与尺寸。
 //!
-//! 面板底色拆成「RGB + 透明度」两份可调参数：右键菜单改的就是这两样。
-//! 文字、序号、选中块这些颜色不写死，而是按底色亮度在 [`Theme::refresh`]
-//! 里重算：换成浅色底就自动转深色字，换成深色底就自动转白字，怎么调都读得清。
+//! 面板底色拆成「RGB + 不透明度」两份可调参数；文字、序号、边框等颜色不写死，
+//! 由 [`Theme::refresh`] 按底色亮度重算。
+//!
+//! 选中块底色可由 [`Theme::accent_rgb`] 单独指定，缺省随底色亮度推导；选中块上的
+//! 文字颜色始终按选中块亮度反算，保证对比度。
 
 use crate::Color;
 
@@ -17,18 +18,26 @@ pub struct Theme {
     pub radius: f32,
     /// 面板底色（预乘 ARGB），由 [`bg`](Self::bg) 与 [`opacity`](Self::opacity) 合成。
     pub panel: u32,
+    /// 面板描边。
     pub border: u32,
+    /// 组字串颜色。
     pub preedit: u32,
+    /// 普通候选文字颜色。
     pub text: u32,
+    /// 选中块底色。
     pub accent: u32,
+    /// 选中块上的文字与序号颜色。
     pub accent_text: u32,
+    /// 候选序号颜色。
     pub index: u32,
-    /// 候选窗最前面那条强调竖线，和通知卡的强调条同一个角色。
+    /// 候选窗最前面那条强调竖线。
     pub stripe: u32,
-    /// 面板底色的 RGB 分量，不含透明度。
+    /// 面板底色的 RGB 分量，不含不透明度。
     pub bg: [u8; 3],
     /// 面板底色的不透明度，`0.0..=1.0`。
     pub opacity: f32,
+    /// 用户指定的选中块底色；`None` 表示按面板底色自动推导。
+    pub accent_rgb: Option<[u8; 3]>,
 }
 
 impl Default for Theme {
@@ -51,6 +60,7 @@ impl Default for Theme {
             stripe: 0,
             bg: [28, 27, 32],
             opacity: 1.0,
+            accent_rgb: None,
         };
         theme.refresh();
         theme
@@ -58,28 +68,28 @@ impl Default for Theme {
 }
 
 impl Theme {
-    /// 字号可调范围（像素）。设置浮层的滑杆与配置读取都夹在这一段里。
+    /// 字号可调范围（像素），滑杆与配置读取共用。
     pub const FONT_MIN: f32 = 14.0;
     pub const FONT_MAX: f32 = 40.0;
     /// 默认字号，也是配置缺失或写坏时的兜底。
     pub const FONT_DEFAULT: f32 = 24.0;
 
-    /// 换字号。取整到整数像素并夹在 [`FONT_MIN`](Self::FONT_MIN)
-    /// 到 [`FONT_MAX`](Self::FONT_MAX) 之间，写坏的配置也不会把字画成不可见。
+    /// 换字号。取整到整数像素并夹在 [`FONT_MIN`](Self::FONT_MIN) 与
+    /// [`FONT_MAX`](Self::FONT_MAX) 之间，写坏的配置也不会把字画成不可见。
     pub fn set_font_px(&mut self, px: f32) {
         let px = if px.is_finite() { px } else { Self::FONT_DEFAULT };
         self.font_px = px.round().clamp(Self::FONT_MIN, Self::FONT_MAX);
     }
 
-    /// 换一个面板底色（RGB），透明度保持不变。
+    /// 换面板底色（RGB），不透明度不变。
     pub fn set_background(&mut self, bg: [u8; 3]) {
         self.bg = bg;
         self.refresh();
     }
 
-    /// 换面板不透明度，`0.0..=1.0`，越界会被夹住。
+    /// 换面板不透明度，`0.0..=1.0`，越界夹住。非有限值（TOML 里写着 `nan`）
+    /// 会画成全透明，退回 `1.0`。
     pub fn set_opacity(&mut self, opacity: f32) {
-        // TOML 里写着 `nan` 也不算错，但那会把整条面板画成透明，夹回默认值。
         self.opacity = if opacity.is_finite() {
             opacity.clamp(0.0, 1.0)
         } else {
@@ -88,8 +98,19 @@ impl Theme {
         self.refresh();
     }
 
-    /// 用当前的 `bg` 与 `opacity` 重新合成预乘 ARGB 的 `panel`，
-    /// 并按底色亮度重算文字、序号、选中块这些颜色。
+    /// 指定选中块底色；`None` 恢复为按面板底色自动推导。
+    pub fn set_accent(&mut self, accent: Option<[u8; 3]>) {
+        self.accent_rgb = accent;
+        self.refresh();
+    }
+
+    /// 自动推导出的选中块底色，设置浮层用它画「跟随」色板。
+    pub fn auto_accent(&self) -> [u8; 3] {
+        auto_accent(self.bg)
+    }
+
+    /// 用当前 `bg` 与 `opacity` 合成预乘 ARGB 的 `panel`，并按亮度重算文字、
+    /// 序号、选中块等颜色。
     pub fn refresh(&mut self) {
         self.panel = Color::from_rgba(
             self.bg[0],
@@ -97,27 +118,46 @@ impl Theme {
             self.bg[2],
             opacity_u8(self.opacity),
         );
-        let luminance =
-            0.2126 * self.bg[0] as f32 + 0.7152 * self.bg[1] as f32 + 0.0722 * self.bg[2] as f32;
-        if luminance >= 140.0 {
-            // 浅底：深色字、淡紫选中块。
+        if luminance(self.bg) >= 140.0 {
             self.border = Color::from_rgba(121, 116, 126, 46);
             self.preedit = Color::from_rgba(73, 69, 79, 255);
             self.text = Color::from_rgba(29, 27, 32, 255);
-            self.accent = Color::from_rgba(232, 222, 248, 255);
-            self.accent_text = Color::from_rgba(29, 25, 43, 255);
             self.index = Color::from_rgba(121, 116, 126, 255);
             self.stripe = Color::from_rgba(124, 106, 178, 255);
         } else {
-            // 深底：白字、深紫选中块。
             self.border = Color::from_rgba(232, 226, 240, 46);
             self.preedit = Color::from_rgba(200, 196, 208, 255);
             self.text = Color::from_rgba(255, 255, 255, 255);
-            self.accent = Color::from_rgba(79, 55, 139, 255);
-            self.accent_text = Color::from_rgba(255, 255, 255, 255);
             self.index = Color::from_rgba(186, 182, 196, 255);
             self.stripe = Color::from_rgba(200, 188, 232, 255);
         }
+        let accent = self.accent_rgb.unwrap_or_else(|| auto_accent(self.bg));
+        let accent_text = text_on(accent);
+        self.accent = Color::from_rgba(accent[0], accent[1], accent[2], 255);
+        self.accent_text = Color::from_rgba(accent_text[0], accent_text[1], accent_text[2], 255);
+    }
+}
+
+/// 感知亮度，取值 `0..=255`。
+fn luminance(rgb: [u8; 3]) -> f32 {
+    0.2126 * rgb[0] as f32 + 0.7152 * rgb[1] as f32 + 0.0722 * rgb[2] as f32
+}
+
+/// 未指定时的选中块底色：浅底用淡紫，深底用深紫。
+fn auto_accent(bg: [u8; 3]) -> [u8; 3] {
+    if luminance(bg) >= 140.0 {
+        [232, 222, 248]
+    } else {
+        [79, 55, 139]
+    }
+}
+
+/// 选中块上的文字颜色：按选中块亮度取深字或白字。
+fn text_on(rgb: [u8; 3]) -> [u8; 3] {
+    if luminance(rgb) >= 140.0 {
+        [29, 25, 43]
+    } else {
+        [255, 255, 255]
     }
 }
 
@@ -126,10 +166,9 @@ fn opacity_u8(opacity: f32) -> u8 {
     (opacity.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// 落盘用的那一份配置：只存用户改过的东西，其余全走默认值。
+/// 落盘用的配置：只存用户改过的项，其余走默认值。
 ///
-/// 单独一个结构体而不是给 `Theme` 挂 serde：以后加尺寸、字体之类的
-/// 可调项时，磁盘格式只增不改，老配置文件照样能读。
+/// 单独成结构体而非给 `Theme` 挂 serde，磁盘格式才能只增不改，老配置文件仍可读。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ThemeFile {
     /// 面板底色，`#rrggbb`。
@@ -138,6 +177,8 @@ pub struct ThemeFile {
     pub opacity: f32,
     /// 候选窗字号（像素），缺省用 [`Theme::FONT_DEFAULT`]。
     pub font_px: f32,
+    /// 选中块底色，`#rrggbb`；空串表示跟随面板底色。
+    pub accent: String,
 }
 
 impl ThemeFile {
@@ -146,6 +187,7 @@ impl ThemeFile {
             background: to_hex(theme.bg),
             opacity: theme.opacity,
             font_px: theme.font_px,
+            accent: theme.accent_rgb.map(to_hex).unwrap_or_default(),
         }
     }
 
@@ -156,6 +198,7 @@ impl ThemeFile {
         }
         theme.set_opacity(self.opacity);
         theme.set_font_px(self.font_px);
+        theme.set_accent(parse_hex(&self.accent));
     }
 
     pub fn to_toml(&self) -> String {
@@ -166,6 +209,9 @@ impl ThemeFile {
         out.push_str(&format!("{:.2}", self.opacity.clamp(0.0, 1.0)));
         out.push('\n');
         out.push_str(&format!("font_px = {:.1}\n", self.font_px));
+        out.push_str("accent = \"");
+        out.push_str(&self.accent);
+        out.push_str("\"\n");
         out
     }
 
@@ -180,18 +226,21 @@ impl ThemeFile {
         let font_px = field(text, "font_px")
             .and_then(|value| value.parse::<f32>().ok())
             .unwrap_or(Theme::FONT_DEFAULT);
+        let accent = field(text, "accent")
+            .map(|value| value.to_owned())
+            .unwrap_or_default();
         Self {
             background,
             opacity,
             font_px,
+            accent,
         }
     }
 }
 
-/// 从 TOML 里抠一个顶层键的值，去掉引号与行尾注释。
+/// 取 TOML 顶层键的值，去掉引号与行尾注释。
 ///
-/// 只认 `key = value` 这一种最朴素的写法：配置文件由本程序自己写，
-/// 手改也只会改这两行，没必要为此引入一整套解析器。
+/// 只认 `key = value`：文件由本程序写出，手改也只会动这几个键，不值得引入完整解析器。
 fn field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     for line in text.lines() {
         let line = line.trim();
@@ -220,7 +269,7 @@ fn to_hex(bg: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", bg[0], bg[1], bg[2])
 }
 
-/// `#rrggbb` 或 `rrggbb`，大小写都收。
+/// `#rrggbb` 或 `rrggbb`，大小写均可。
 fn parse_hex(text: &str) -> Option<[u8; 3]> {
     let text = text.trim().trim_start_matches('#');
     if text.len() != 6 || !text.is_ascii() {
@@ -298,6 +347,31 @@ mod tests {
         assert_eq!(applied.bg, [30, 41, 59]);
         assert_eq!(applied.opacity, 0.62);
         assert_eq!(applied.panel, Color::from_rgba(30, 41, 59, 158));
+        assert_eq!(applied.accent_rgb, None);
+    }
+
+    #[test]
+    fn accent_override_keeps_contrast() {
+        let mut theme = Theme::default();
+        theme.set_accent(Some([255, 214, 0]));
+        assert_eq!(theme.accent, Color::from_rgba(255, 214, 0, 255));
+        assert_eq!(theme.accent_text, Color::from_rgba(29, 25, 43, 255), "亮底配深字");
+        theme.set_accent(Some([20, 30, 60]));
+        assert_eq!(theme.accent_text, Color::from_rgba(255, 255, 255, 255), "暗底配白字");
+        theme.set_accent(None);
+        assert_eq!(theme.accent, Color::from_rgba(79, 55, 139, 255), "深底自动取深紫");
+    }
+
+    #[test]
+    fn accent_survives_theme_file() {
+        let mut theme = Theme::default();
+        theme.set_accent(Some([56, 122, 201]));
+        let text = ThemeFile::from_theme(&theme).to_toml();
+        assert!(text.contains("accent = \"#387ac9\""), "{text}");
+        let mut applied = Theme::default();
+        ThemeFile::from_toml(&text).apply(&mut applied);
+        assert_eq!(applied.accent_rgb, Some([56, 122, 201]));
+        assert_eq!(applied.accent, Color::from_rgba(56, 122, 201, 255));
     }
 
     #[test]

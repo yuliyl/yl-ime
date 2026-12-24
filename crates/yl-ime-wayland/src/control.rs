@@ -1,8 +1,7 @@
 //! 与状态栏之间的通信通道。
 //!
-//! 两边只交换两样东西：一个 Unix domain socket 送指令，一个状态文件报
-//! 当前中英文。全都是「写完就走、谁也不等谁」，输入法卡住也不会把状态栏
-//! 冻住——那正是之前用 `fcitx5-remote` 时最难受的地方。
+//! 两边只交换两样东西：Unix domain socket 送指令，状态文件报当前中英文。
+//! 两侧都是「写完就走、互不等待」，输入法卡住不会连带冻住状态栏。
 //!
 //! 指令是一行纯文本：
 //!
@@ -12,9 +11,9 @@
 //! state                 回报当前状态（状态栏刚起来时对表用）
 //! ```
 //!
-//! `menu` 的两个坐标不是屏幕绝对位置，而是「贴着哪条边、离这条边多远」：
-//! 状态栏知道自己的图标离哪条边，却未必知道屏幕有多大（竖条只知道屏高），
-//! 让输入法用自己的 output 尺寸换算成绝对位置，两边都不用猜。
+//! `menu` 的两个坐标不是屏幕绝对位置，而是「贴着哪条边、离边多远」：状态栏知道
+//! 图标的位置，却未必知道屏幕尺寸（竖条只知屏高），换算成绝对位置由输入法用
+//! 自己的 output 尺寸完成。
 
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, RawFd};
@@ -26,10 +25,10 @@ use std::time::Duration;
 const SOCKET_NAME: &str = "yl-ime.sock";
 const STATE_NAME: &str = "yl-ime.state";
 
-/// 读一条指令的上限。对端写完就关连接，超时只是防止有人把连接挂着不放。
+/// 读一条指令的上限；超时仅用于防止连接被挂住不放。
 const READ_TIMEOUT: Duration = Duration::from_millis(50);
 
-/// 状态栏贴在哪条屏幕边。浮层从这条边往屏幕里排。
+/// 状态栏贴靠的屏幕边，浮层从这条边向屏幕内排布。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edge {
     Top,
@@ -55,8 +54,8 @@ pub enum Command {
     Toggle,
     /// 弹出外观设置浮层。
     ///
-    /// `x` / `y` 是距 `edge` 那条边的逻辑像素：上下栏用 `x` 表示图标中心的横
-    /// 坐标、`y` 表示浮层离边多远；左右栏反过来。
+    /// `x` / `y` 是距 `edge` 的逻辑像素：上下栏的 `x` 为图标中心横坐标、`y` 为浮层
+    /// 离边距离；左右栏相反。
     Menu { x: i32, y: i32, edge: Edge },
     /// 把当前状态写进状态文件。
     State,
@@ -80,8 +79,8 @@ pub struct Control {
 }
 
 impl Control {
-    /// 监听控制 socket。上一个实例没正常退出时 socket 文件会残留，
-    /// 先删掉再 bind，否则 `bind` 直接报「地址已被占用」。
+    /// 监听控制 socket。上个实例异常退出会残留 socket 文件，须先删再 bind，
+    /// 否则报地址已被占用。
     pub fn bind() -> io::Result<Self> {
         let path = runtime_dir().join(SOCKET_NAME);
         let _ = std::fs::remove_file(&path);
@@ -113,8 +112,7 @@ impl Control {
 
 impl Drop for Control {
     fn drop(&mut self) {
-        // socket 与状态文件都是「输入法还活着」的证据：进程一走就撤掉，
-        // 状态栏那一格图标才会跟着消失。
+        // socket 与状态文件是「输入法存活」的证据，进程退出即撤掉，状态栏图标随之消失。
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_file(state_path());
     }
@@ -122,8 +120,7 @@ impl Drop for Control {
 
 /// 把当前中英文写进状态文件。
 ///
-/// 状态栏用 inotify 盯着这个文件，写完就能立刻看到；没有 inotify 的环境下
-/// 它退回每隔几秒采样一次，功能不变，只是慢一点。
+/// 状态栏用 inotify 监视该文件；无 inotify 时退回定期采样，功能不变，只是延迟略高。
 pub fn write_state(chinese: bool) {
     let text = if chinese { "chinese" } else { "english" };
     if let Err(e) = std::fs::write(state_path(), text) {
@@ -131,7 +128,7 @@ pub fn write_state(chinese: bool) {
     }
 }
 
-/// 读到换行、连接结束或超时为止。拿到多少算多少。
+/// 读到换行、连接结束或超时为止，已读部分照常解析。
 fn read_line(stream: &mut UnixStream) -> String {
     let mut text = String::new();
     let mut chunk = [0u8; 64];
@@ -181,7 +178,7 @@ mod tests {
                 edge: Edge::Top
             })
         );
-        // 没写边就按顶栏处理：状态栏缺省就在顶上。
+        // 缺省边按顶栏处理。
         assert_eq!(
             parse("menu 12 34\n"),
             Some(Command::Menu {
@@ -198,7 +195,7 @@ mod tests {
                 edge: Edge::Right
             })
         );
-        // 少一个坐标就整条作废：位置错了不如不弹。
+        // 缺任一坐标即整条作废，位置错误不如不弹。
         assert_eq!(parse("menu 12\n"), None);
         assert_eq!(parse(""), None);
         assert_eq!(parse("nonsense\n"), None);

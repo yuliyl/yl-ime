@@ -1,7 +1,7 @@
 //! 拼音音节表。
 //!
-//! 内置的表是排序好的静态字符串数组，查找走二分，零分配。
-//! 只有合法音节才能参与切分，避免把 "zhongguo" 切成 "zho+ngguo" 之类的噪声。
+//! 内置表是排序好的静态字符串数组，查找走二分、零分配。只有合法音节参与切分，
+//! 避免把 "zhongguo" 切成 "zho+ngguo" 这类噪声。
 
 static LIST: &[&str] = &[
     "a", "ai", "an", "ang", "ao", "ba", "bai", "ban", "bang", "bao", "bei", "ben", "beng", "bi",
@@ -74,8 +74,8 @@ impl Syllables {
 
     /// 把一段拼音按「最长合法音节」切成音节序列；切不开返回 `None`。
     ///
-    /// 贪心在这里够用：`zhongguo` -> `zhong guo`、`zheshi` -> `zhe shi`，
-    /// 而少数贪心切错的串（如 `fangan`）通常有词条直接命中，不依赖这里。
+    /// 贪心足够：`zhongguo` -> `zhong guo`、`zheshi` -> `zhe shi`；少数贪心切错
+    /// 的串（如 `fangan`）通常有词条直接命中，不依赖这里。
     pub fn split(&self, input: &[u8]) -> Option<Vec<u16>> {
         let mut out = Vec::new();
         let mut pos = 0;
@@ -99,9 +99,9 @@ impl Syllables {
 
     /// 渐进切分，用于给组字串插分隔符。
     ///
-    /// 和 `split` 的区别是容忍末尾残段：用户刚敲到一半时（如 `zhe's`），
-    /// 剩下的 `s` 还不构成音节，但它得照样显示出来，不能整串切分失败。
-    /// 返回每个音节的字节区间，最后一段可能不是合法音节。
+    /// 与 `split` 的区别是容忍末尾残段：敲到一半时（如 `zhe's`）剩下的 `s` 还
+    /// 不成音节，但必须照样显示，不能整串切分失败。返回各音节字节区间，末段
+    /// 可能不是合法音节。
     pub fn split_prefix(&self, input: &[u8]) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
         let mut pos = 0;
@@ -129,8 +129,8 @@ impl Syllables {
 
     /// 所有以 `prefix` 开头的音节下标，按表内顺序。
     ///
-    /// 末尾残段（如 `ranh` 的 `h`）要用它来找「候选字」：凡是 h 打头的音节
-    /// 里的高频单字，都可能正是用户想打的那个字。
+    /// 末尾残段（如 `ranh` 的 `h`）靠它找候选字：凡 h 打头的音节里的高频单字，
+    /// 都可能是用户想打的那个字。
     pub fn with_prefix(&self, prefix: &[u8]) -> Vec<u16> {
         if prefix.is_empty() {
             return Vec::new();

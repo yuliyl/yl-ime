@@ -1,17 +1,16 @@
 //! 候选窗外观设置浮层。
 //!
-//! 三样可调：面板底色、不透明度、字号。底色给一排色板，点一下就换；
-//! 不透明度与字号各给一条滑杆，按住拖动实时生效。
+//! 四样可调：面板底色、选中块底色、不透明度、字号。两种底色各一排色板，点击即
+//! 生效；不透明度与字号各一条滑杆，拖动实时生效。
 //!
-//! 浮层本身就用当前底色画，所以调的时候看到的就是候选窗未来的样子，
-//! 不需要额外的预览区域。文字与轨道颜色按底色亮度自动反色，
-//! 换成深色底也读得清。
+//! 浮层用当前底色绘制，所见即候选窗最终效果，无需额外预览；文字与轨道颜色按
+//! 底色亮度反算，深色底同样可读。
 
 use crate::canvas::Bitmap;
 use crate::font::{FontError, Fonts};
 use crate::theme::Theme;
 
-/// 可选的底色。顺序从浅到深，排成一行正好铺满面板。
+/// 面板底色预设，从浅到深。
 pub const PRESETS: [[u8; 3]; 6] = [
     [243, 237, 247],
     [250, 250, 250],
@@ -21,29 +20,46 @@ pub const PRESETS: [[u8; 3]; 6] = [
     [30, 41, 59],
 ];
 
-const WIDTH: f32 = 232.0;
-const PAD: f32 = 14.0;
-const SIDE_PAD: f32 = 18.0;
-const TITLE_H: f32 = 18.0;
-const GAP_TITLE: f32 = 10.0;
-const SWATCH: f32 = 26.0;
-const SWATCH_GAP: f32 = 8.0;
-const GAP_SWATCH: f32 = 14.0;
-const LABEL_H: f32 = 16.0;
-const GAP_LABEL: f32 = 6.0;
-const SLIDER_H: f32 = 32.0;
-const TRACK_H: f32 = 16.0;
-const HANDLE_W: f32 = 4.0;
-const HANDLE_H: f32 = 28.0;
-const GAP_SLIDER: f32 = 14.0;
-/// 滑杆条数：不透明度与字号各一条。
+/// 选中块底色预设。第 0 格是 `None`，表示跟随面板底色自动推导。
+pub const ACCENT_PRESETS: [Option<[u8; 3]>; 6] = [
+    None,
+    Some([124, 106, 178]),
+    Some([56, 122, 201]),
+    Some([56, 152, 110]),
+    Some([186, 116, 48]),
+    Some([176, 72, 92]),
+];
+
+const WIDTH: f32 = 300.0;
+const PAD: f32 = 18.0;
+const SIDE_PAD: f32 = 22.0;
+const TITLE_H: f32 = 22.0;
+const GAP_TITLE: f32 = 12.0;
+const SWATCH: f32 = 34.0;
+const SWATCH_GAP: f32 = 10.0;
+/// 每排色板的格数。
+const SWATCH_COLS: usize = PRESETS.len();
+/// 两排色板各自的标签。
+const SWATCH_LABELS: [&str; 2] = ["面板底色", "选中色"];
+const GAP_SWATCH: f32 = 18.0;
+const LABEL_H: f32 = 20.0;
+const GAP_LABEL: f32 = 8.0;
+const SLIDER_H: f32 = 38.0;
+const TRACK_H: f32 = 18.0;
+const HANDLE_W: f32 = 5.0;
+const HANDLE_H: f32 = 34.0;
+const GAP_SLIDER: f32 = 18.0;
+/// 滑杆条数。
 const SLIDERS: usize = 2;
-const FONT_PX: f32 = 13.0;
+const FONT_PX: f32 = 16.0;
 
 /// 指针落在浮层的哪一块。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
+    /// 面板底色色板。
     Swatch(usize),
+    /// 选中块底色色板。
+    AccentSwatch(usize),
     /// 不透明度滑杆。
     Opacity,
     /// 字号滑杆。
@@ -65,29 +81,31 @@ impl Rect {
 }
 
 struct Layout {
-    swatches: [Rect; PRESETS.len()],
-    /// 两条滑杆：0 是不透明度，1 是字号。
+    /// 面板底色色板。
+    swatches: [Rect; SWATCH_COLS],
+    /// 选中块底色色板。
+    accents: [Rect; SWATCH_COLS],
+    /// 两条滑杆：0 不透明度，1 字号。
     tracks: [Rect; SLIDERS],
-    /// 两条滑杆各自标签行的顶边。
+    /// 各滑杆标签行的顶边。
     labels: [f32; SLIDERS],
+    /// 各排色板标签行的顶边。
+    swatch_labels: [f32; 2],
     height: f32,
 }
 
 impl Layout {
     fn new() -> Self {
         let mut y = PAD + TITLE_H + GAP_TITLE;
-        let total =
-            PRESETS.len() as f32 * SWATCH + (PRESETS.len() as f32 - 1.0) * SWATCH_GAP;
-        let left = (WIDTH - total) / 2.0;
-        let swatches = std::array::from_fn(|index| Rect {
-            x: left + index as f32 * (SWATCH + SWATCH_GAP),
-            y,
-            w: SWATCH,
-            h: SWATCH,
-        });
-        y += SWATCH + GAP_SWATCH;
+        let mut swatch_labels = [0.0f32; 2];
+        swatch_labels[0] = y;
+        y += LABEL_H + GAP_LABEL;
+        let swatches = swatch_row(&mut y);
+        swatch_labels[1] = y;
+        y += LABEL_H + GAP_LABEL;
+        let accents = swatch_row(&mut y);
 
-        // 两条滑杆上下排：先不透明度，再字号。标签压在自己那条滑杆上方。
+        // 滑杆上下排：先不透明度后字号，标签在各自轨道上方。
         let mut labels = [0.0f32; SLIDERS];
         let mut tracks = [Rect {
             x: SIDE_PAD,
@@ -107,11 +125,27 @@ impl Layout {
         let height = y + PAD;
         Self {
             swatches,
+            accents,
             tracks,
             labels,
+            swatch_labels,
             height,
         }
     }
+}
+
+/// 一排色板，水平居中；顶边取 `*y`，返回前把 `*y` 推到该排下方。
+fn swatch_row(y: &mut f32) -> [Rect; SWATCH_COLS] {
+    let total = SWATCH_COLS as f32 * SWATCH + (SWATCH_COLS as f32 - 1.0) * SWATCH_GAP;
+    let left = (WIDTH - total) / 2.0;
+    let rects = std::array::from_fn(|index| Rect {
+        x: left + index as f32 * (SWATCH + SWATCH_GAP),
+        y: *y,
+        w: SWATCH,
+        h: SWATCH,
+    });
+    *y += SWATCH + GAP_SWATCH;
+    rects
 }
 
 pub struct Settings {
@@ -132,7 +166,7 @@ impl Settings {
         })
     }
 
-    /// 浮层像素尺寸。尺寸固定，改内容只需改上面那组常量。
+    /// 浮层像素尺寸。高度由布局常量算出。
     pub fn size(&self, scale: f32) -> (u32, u32) {
         let scale = scale.max(1.0);
         (
@@ -154,7 +188,15 @@ impl Settings {
         {
             return Some(Hit::Swatch(index));
         }
-        // 滑杆的可点区域比轨道本身高：轨道才 6 像素，不好点。
+        if let Some(index) = self
+            .layout
+            .accents
+            .iter()
+            .position(|rect| rect.contains(x, y))
+        {
+            return Some(Hit::AccentSwatch(index));
+        }
+        // 滑杆命中区比轨道高，轨道本身太窄不好点。
         for (index, hit) in [Hit::Opacity, Hit::Font].into_iter().enumerate() {
             let track = self.layout.tracks[index];
             let slider = Rect {
@@ -174,14 +216,14 @@ impl Settings {
         self.fraction(self.layout.tracks[0], x, scale)
     }
 
-    /// 字号滑杆上的横坐标换算成字号（像素），取整到整数。
+    /// 字号滑杆的横坐标换算成字号（像素），取整。
     pub fn font_at(&self, x: f32, scale: f32) -> f32 {
         let fraction = self.fraction(self.layout.tracks[1], x, scale);
         let span = Theme::FONT_MAX - Theme::FONT_MIN;
         (Theme::FONT_MIN + span * fraction).round()
     }
 
-    /// 横坐标落在轨道上的比例，越界夹住。
+    /// 横坐标在轨道上的比例，越界夹住。
     fn fraction(&self, track: Rect, x: f32, scale: f32) -> f32 {
         let scale = scale.max(1.0);
         ((x / scale - track.x) / track.w).clamp(0.0, 1.0)
@@ -202,8 +244,7 @@ impl Settings {
         let mut bitmap = Bitmap::new(width.round() as u32, height.round() as u32);
 
         let ink = Ink::for_background(theme.bg);
-        // 圆角跟候选窗共用主题里那一份：两块面板的底必须一模一样，
-        // 否则抽屉推出来时能看出两张皮的边角对不上。
+        // 圆角取主题里那一份，与候选窗同值，否则抽屉推出时边角对不上。
         let radius = theme.radius * scale;
         bitmap.fill_round_rect(0.0, 0.0, width, height, radius, theme.border);
         bitmap.fill_round_rect(
@@ -225,40 +266,43 @@ impl Settings {
             ink.text,
         );
 
+        for (index, text) in SWATCH_LABELS.iter().enumerate() {
+            let baseline = (self.layout.swatch_labels[index] + ascent) * scale;
+            self.fonts
+                .draw(&mut bitmap, text, SIDE_PAD * scale, baseline, ink.sub);
+        }
+
         for (index, preset) in PRESETS.iter().enumerate() {
-            let rect = self.layout.swatches[index];
             let color = crate::Color::from_rgba(preset[0], preset[1], preset[2], 255);
-            let (x, y, size) = (rect.x * scale, rect.y * scale, rect.w * scale);
-            if hover == Some(Hit::Swatch(index)) && !dragging {
-                bitmap.fill_round_rect(
-                    x - 2.0 * scale,
-                    y - 2.0 * scale,
-                    size + 4.0 * scale,
-                    size + 4.0 * scale,
-                    (size + 4.0 * scale) / 2.0,
-                    ink.hover,
-                );
-            }
-            bitmap.fill_round_rect(x, y, size, size, size / 2.0, color);
-            if *preset == theme.bg {
-                // 选中的色板描一圈：浅底用深环、深底用浅环，都看得见。
-                bitmap.fill_round_rect(
-                    x - scale,
-                    y - scale,
-                    size + 2.0 * scale,
-                    size + 2.0 * scale,
-                    (size + 2.0 * scale) / 2.0,
-                    ink.text,
-                );
-                bitmap.fill_round_rect(
-                    x + 1.5 * scale,
-                    y + 1.5 * scale,
-                    size - 3.0 * scale,
-                    size - 3.0 * scale,
-                    (size - 3.0 * scale) / 2.0,
-                    color,
-                );
-            }
+            Self::draw_swatch(
+                &mut bitmap,
+                self.layout.swatches[index],
+                SwatchFill::Solid(color),
+                hover == Some(Hit::Swatch(index)) && !dragging,
+                *preset == theme.bg,
+                &ink,
+                scale,
+            );
+        }
+
+        let auto = theme.auto_accent();
+        let auto_color = crate::Color::from_rgba(auto[0], auto[1], auto[2], 255);
+        for (index, preset) in ACCENT_PRESETS.iter().enumerate() {
+            let fill = match preset {
+                Some(rgb) => {
+                    SwatchFill::Solid(crate::Color::from_rgba(rgb[0], rgb[1], rgb[2], 255))
+                }
+                None => SwatchFill::Follow(auto_color),
+            };
+            Self::draw_swatch(
+                &mut bitmap,
+                self.layout.accents[index],
+                fill,
+                hover == Some(Hit::AccentSwatch(index)) && !dragging,
+                theme.accent_rgb == *preset,
+                &ink,
+                scale,
+            );
         }
 
         let labels = [
@@ -293,13 +337,53 @@ impl Settings {
         bitmap
     }
 
-    /// 一条滑杆：胶囊轨道、已填充的部分、竖条滑块。两条滑杆只是取值来源不同。
+    /// 画一格色板：悬停环、内部色块，选中时再套一圈描边。
+    fn draw_swatch(
+        bitmap: &mut Bitmap,
+        rect: Rect,
+        fill: SwatchFill,
+        hovered: bool,
+        selected: bool,
+        ink: &Ink,
+        scale: f32,
+    ) {
+        let (x, y, size) = (rect.x * scale, rect.y * scale, rect.w * scale);
+        if hovered {
+            bitmap.fill_round_rect(
+                x - 2.0 * scale,
+                y - 2.0 * scale,
+                size + 4.0 * scale,
+                size + 4.0 * scale,
+                (size + 4.0 * scale) / 2.0,
+                ink.hover,
+            );
+        }
+        paint_swatch_fill(bitmap, x, y, size, fill, ink);
+        if selected {
+            // 先描环再重画内部，否则内部被描边色盖住。
+            bitmap.fill_round_rect(
+                x - scale,
+                y - scale,
+                size + 2.0 * scale,
+                size + 2.0 * scale,
+                (size + 2.0 * scale) / 2.0,
+                ink.text,
+            );
+            paint_swatch_fill(
+                bitmap,
+                x + 1.5 * scale,
+                y + 1.5 * scale,
+                size - 3.0 * scale,
+                fill,
+                ink,
+            );
+        }
+    }
+
+    /// 一条滑杆：胶囊轨道、已填充段、竖条滑块。
     ///
-    /// 造型与 yl-niri 的滑杆一致：16px 厚胶囊轨道配一根比轨道更高、更窄的
-    /// 竖条滑块。轨道先整条铺底再叠填充段，滑块不把轨道切成两截；填充段只在
-    /// 起点那端收圆角，靠滑块的一侧切平——跟着值一起跑的圆头会一直浮在轨道
-    /// 中间，看着像另一颗药丸叠上来。滑块画成「亮芯 + 一圈底色缝隙」的胶囊，
-    /// 缝隙顺着圆角兜住上下两端，整条读作「亮条 + 一圈底边」。
+    /// 填充段只在起点端收圆角，靠滑块一侧切平：跟着值移动的圆头会浮在轨道中间，
+    /// 看起来像另一颗药丸。滑块为「亮芯 + 一圈底色缝隙」，缝隙兜住上下两端。
     fn draw_slider(
         bitmap: &mut Bitmap,
         track: Rect,
@@ -315,7 +399,7 @@ impl Settings {
             track.w * scale,
             track.h * scale,
         );
-        // 滑块中心在两端各留半个滑块宽，拖到头时滑块整根仍在轨道里。
+        // 两端各留半个滑块宽，拖到头时滑块仍在轨道内。
         let inset = HANDLE_W * scale / 2.0;
         let span = (tw - inset * 2.0).max(0.0);
         let thumb_x = tx + inset + span * fraction;
@@ -344,6 +428,30 @@ impl Settings {
             (handle_w / 2.0 - 1.0).max(0.0),
             ink.knob,
         );
+    }
+}
+
+/// 色板内部的画法。
+#[derive(Clone, Copy)]
+enum SwatchFill {
+    /// 纯色块。
+    Solid(u32),
+    /// 外环加内芯，表示跟随面板底色。
+    Follow(u32),
+}
+
+/// 实心圆，或「跟随底色」的外环加内芯。
+fn paint_swatch_fill(bitmap: &mut Bitmap, x: f32, y: f32, size: f32, fill: SwatchFill, ink: &Ink) {
+    match fill {
+        SwatchFill::Solid(color) => {
+            bitmap.fill_round_rect(x, y, size, size, size / 2.0, color);
+        }
+        SwatchFill::Follow(color) => {
+            bitmap.fill_round_rect(x, y, size, size, size / 2.0, ink.track);
+            let inset = size * 0.22;
+            let inner = size - inset * 2.0;
+            bitmap.fill_round_rect(x + inset, y + inset, inner, inner, inner / 2.0, color);
+        }
     }
 }
 
@@ -386,12 +494,19 @@ mod tests {
 
     #[test]
     fn presets_fit_on_one_row() {
-        let total =
-            PRESETS.len() as f32 * SWATCH + (PRESETS.len() as f32 - 1.0) * SWATCH_GAP;
-        assert!(
-            total + SIDE_PAD * 2.0 <= WIDTH + 0.01,
-            "色板一行放不下"
-        );
+        let total = SWATCH_COLS as f32 * SWATCH + (SWATCH_COLS as f32 - 1.0) * SWATCH_GAP;
+        assert!(total + SIDE_PAD * 2.0 <= WIDTH + 0.01, "色板一行放不下");
+    }
+
+    /// 两排色板不重叠，且第二排落在第一排下方。
+    #[test]
+    fn accent_row_sits_below_panel_row() {
+        let layout = Layout::new();
+        assert_eq!(layout.swatches.len(), layout.accents.len());
+        for (panel, accent) in layout.swatches.iter().zip(layout.accents.iter()) {
+            assert_eq!(panel.x, accent.x, "两排色板对齐");
+            assert!(accent.y >= panel.y + SWATCH, "两排色板不该重叠");
+        }
     }
 
     #[test]
@@ -402,6 +517,12 @@ mod tests {
             assert_eq!(
                 settings.hit(rect.x + 1.0, rect.y + 1.0, 1.0),
                 Some(Hit::Swatch(index))
+            );
+        }
+        for (index, rect) in layout.accents.iter().enumerate() {
+            assert_eq!(
+                settings.hit(rect.x + 1.0, rect.y + 1.0, 1.0),
+                Some(Hit::AccentSwatch(index))
             );
         }
         assert_eq!(
@@ -426,12 +547,12 @@ mod tests {
         assert_eq!(settings.opacity_at(track.x, 1.0), 0.0);
         assert_eq!(settings.opacity_at(track.x + track.w, 1.0), 1.0);
         assert!((settings.opacity_at(track.x + track.w / 2.0, 1.0) - 0.5).abs() < 0.02);
-        // 越界夹住，别让拖出面板时把值拖飞。
+        // 越界夹住。
         assert_eq!(settings.opacity_at(track.x - 50.0, 1.0), 0.0);
         assert_eq!(settings.opacity_at(track.x + track.w + 50.0, 1.0), 1.0);
     }
 
-    /// 字号滑杆两端就是可调上下限，中间落在区间内且取整。
+    /// 字号滑杆两端即上下限，中间取整。
     #[test]
     fn font_slider_maps_to_pixel_range() {
         let settings = Settings::new().expect("加载系统字体");
@@ -444,7 +565,7 @@ mod tests {
             "中间值 {middle} 越界"
         );
         assert_eq!(middle.fract(), 0.0, "字号应当取整");
-        // 拖出面板也夹在上下限里。
+        // 拖出面板也夹在上下限内。
         assert_eq!(settings.font_at(track.x - 50.0, 1.0), Theme::FONT_MIN);
         assert_eq!(settings.font_at(track.x + track.w + 50.0, 1.0), Theme::FONT_MAX);
     }
