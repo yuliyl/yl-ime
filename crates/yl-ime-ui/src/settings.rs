@@ -23,11 +23,11 @@ pub const PRESETS: [[u8; 3]; 6] = [
 /// 选中块底色预设。第 0 格是 `None`，表示跟随面板底色自动推导。
 pub const ACCENT_PRESETS: [Option<[u8; 3]>; 6] = [
     None,
-    Some([124, 106, 178]),
-    Some([56, 122, 201]),
-    Some([56, 152, 110]),
-    Some([186, 116, 48]),
-    Some([176, 72, 92]),
+    Some([201, 153, 60]),
+    Some([190, 110, 76]),
+    Some([178, 84, 132]),
+    Some([140, 108, 82]),
+    Some([94, 98, 112]),
 ];
 
 const WIDTH: f32 = 300.0;
@@ -337,7 +337,7 @@ impl Settings {
         bitmap
     }
 
-    /// 画一格色板：悬停环、内部色块，选中时再套一圈描边。
+    /// 画一格色板：标记环画在色板外侧，选中与悬停共用位置，只换颜色。
     fn draw_swatch(
         bitmap: &mut Bitmap,
         rect: Rect,
@@ -348,36 +348,18 @@ impl Settings {
         scale: f32,
     ) {
         let (x, y, size) = (rect.x * scale, rect.y * scale, rect.w * scale);
-        if hovered {
+        if hovered || selected {
+            let ring = if selected { ink.text } else { ink.hover };
             bitmap.fill_round_rect(
                 x - 2.0 * scale,
                 y - 2.0 * scale,
                 size + 4.0 * scale,
                 size + 4.0 * scale,
                 (size + 4.0 * scale) / 2.0,
-                ink.hover,
+                ring,
             );
         }
-        paint_swatch_fill(bitmap, x, y, size, fill, ink);
-        if selected {
-            // 先描环再重画内部，否则内部被描边色盖住。
-            bitmap.fill_round_rect(
-                x - scale,
-                y - scale,
-                size + 2.0 * scale,
-                size + 2.0 * scale,
-                (size + 2.0 * scale) / 2.0,
-                ink.text,
-            );
-            paint_swatch_fill(
-                bitmap,
-                x + 1.5 * scale,
-                y + 1.5 * scale,
-                size - 3.0 * scale,
-                fill,
-                ink,
-            );
-        }
+        paint_swatch_fill(bitmap, x, y, size, fill);
     }
 
     /// 一条滑杆：胶囊轨道、已填充段、竖条滑块。
@@ -436,22 +418,35 @@ impl Settings {
 enum SwatchFill {
     /// 纯色块。
     Solid(u32),
-    /// 外环加内芯，表示跟随面板底色。
+    /// 跟随面板底色自动推导：实心圆上叠一颗四角星，与固定预设区分。
     Follow(u32),
 }
 
-/// 实心圆，或「跟随底色」的外环加内芯。
-fn paint_swatch_fill(bitmap: &mut Bitmap, x: f32, y: f32, size: f32, fill: SwatchFill, ink: &Ink) {
-    match fill {
-        SwatchFill::Solid(color) => {
-            bitmap.fill_round_rect(x, y, size, size, size / 2.0, color);
-        }
-        SwatchFill::Follow(color) => {
-            bitmap.fill_round_rect(x, y, size, size, size / 2.0, ink.track);
-            let inset = size * 0.22;
-            let inner = size - inset * 2.0;
-            bitmap.fill_round_rect(x + inset, y + inset, inner, inner, inner / 2.0, color);
-        }
+/// 实心圆；`Follow` 再叠一颗对比色四角星。
+fn paint_swatch_fill(bitmap: &mut Bitmap, x: f32, y: f32, size: f32, fill: SwatchFill) {
+    let (color, star) = match fill {
+        SwatchFill::Solid(color) => (color, false),
+        SwatchFill::Follow(color) => (color, true),
+    };
+    bitmap.fill_round_rect(x, y, size, size, size / 2.0, color);
+    if star {
+        let (cx, cy) = (x + size / 2.0, y + size / 2.0);
+        let ink = contrast_ink(color);
+        let (long, short) = (size * 0.32, size * 0.09);
+        bitmap.fill_triangle((cx, cy - long), (cx + short, cy), (cx, cy + long), ink);
+        bitmap.fill_triangle((cx, cy - long), (cx - short, cy), (cx, cy + long), ink);
+    }
+}
+
+/// 叠在色块上的图形取对比色：亮块用深墨，暗块用浅墨。
+fn contrast_ink(color: u32) -> u32 {
+    let r = ((color >> 16) & 0xff) as f32;
+    let g = ((color >> 8) & 0xff) as f32;
+    let b = (color & 0xff) as f32;
+    if 0.2126 * r + 0.7152 * g + 0.0722 * b >= 140.0 {
+        crate::Color::from_rgba(29, 27, 32, 255)
+    } else {
+        crate::Color::from_rgba(240, 238, 244, 255)
     }
 }
 
@@ -507,6 +502,30 @@ mod tests {
             assert_eq!(panel.x, accent.x, "两排色板对齐");
             assert!(accent.y >= panel.y + SWATCH, "两排色板不该重叠");
         }
+    }
+
+    /// 预设之间要有足够色差，一排看过去不能像重复的。
+    #[test]
+    fn accent_presets_are_distinct() {
+        let mut seen: Vec<[u8; 3]> = Vec::new();
+        for preset in ACCENT_PRESETS.iter().flatten() {
+            for other in &seen {
+                let distance: i32 = (0..3)
+                    .map(|channel| (preset[channel] as i32 - other[channel] as i32).abs())
+                    .sum();
+                assert!(distance > 40, "{preset:?} 与 {other:?} 太接近");
+            }
+            seen.push(*preset);
+        }
+    }
+
+    /// 叠在色块上的图形随色块明暗翻转。
+    #[test]
+    fn contrast_ink_flips_with_lightness() {
+        let dark = crate::Color::from_rgba(29, 27, 32, 255);
+        let light = crate::Color::from_rgba(240, 238, 244, 255);
+        assert_eq!(contrast_ink(crate::Color::from_rgba(243, 237, 247, 255)), dark);
+        assert_eq!(contrast_ink(crate::Color::from_rgba(24, 26, 32, 255)), light);
     }
 
     #[test]
