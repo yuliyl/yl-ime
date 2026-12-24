@@ -521,10 +521,22 @@ impl App {
         };
         let sym = keyboard.sym(key);
         let text = keyboard.text(key);
+        let caps = keyboard.caps_lock();
         let composing = self.engine.composing();
 
         // 组合键一律放行；但正在组字时要先把候选落盘，否则输入会被吞。
         if keyboard.shortcut_held() {
+            if composing {
+                self.commit(qh);
+            }
+            return false;
+        }
+
+        // 大写锁定：中文模式下也按英文大写处理，一个键都不吃。
+        // Caps Lock 是键盘级的「我要打大写英文」，锁着的时候还去组拼音，
+        // 打出来的就成了候选字，这正是要修掉的毛病；放行给应用之后，
+        // 应用自己那边 Lock 也是锁着的，落地就是大写字母。
+        if caps {
             if composing {
                 self.commit(qh);
             }

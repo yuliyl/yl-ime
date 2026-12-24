@@ -77,4 +77,62 @@ impl Keyboard {
                 .mod_name_is_active(name, xkb::STATE_MODS_EFFECTIVE)
         })
     }
+
+    /// Caps Lock 是否锁着。
+    ///
+    /// 锁着时前端该当「英文大写」处理：不吃键、不组字，按键原样回灌；
+    /// 应用自己的键盘状态里 Lock 也是锁着的，于是打出来的就是大写字母。
+    /// 认 `Lock` 这个修饰名而不是写死位掩码，键位表里把 Caps Lock 改成
+    /// Ctrl 的用户会自动落到「没有大写锁定」这一支。
+    pub fn caps_lock(&self) -> bool {
+        self.state
+            .mod_name_is_active("Lock", xkb::STATE_MODS_EFFECTIVE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 标准 evdev 键位表里 Lock 是第二位：Shift=1、Lock=2、Control=4。
+    const LOCK: u32 = 2;
+
+    /// 拿系统的 `us` 键位表造一台键盘。没有 xkb 数据的机器返回 `None`，
+    /// 那是环境缺件，不该算代码错。
+    fn us_keyboard() -> Option<Keyboard> {
+        let context = Context::new(xkb::CONTEXT_NO_FLAGS);
+        let keymap = Keymap::new_from_names(
+            &context,
+            "evdev",
+            "pc105",
+            "us",
+            "",
+            None,
+            xkb::KEYMAP_COMPILE_NO_FLAGS,
+        )?;
+        let state = State::new(&keymap);
+        Some(Keyboard {
+            _context: context,
+            _keymap: keymap,
+            state,
+        })
+    }
+
+    #[test]
+    fn caps_lock_turns_letters_uppercase() {
+        let Some(mut keyboard) = us_keyboard() else {
+            return;
+        };
+        // 30 是 evdev 的 KEY_A。
+        assert_eq!(keyboard.text(30), "a");
+        assert!(!keyboard.caps_lock());
+
+        keyboard.update_mask(0, 0, LOCK, 0);
+        assert!(keyboard.caps_lock(), "锁定后该认出 Caps Lock");
+        assert_eq!(keyboard.text(30), "A", "锁定后字母该变大写");
+
+        keyboard.update_mask(0, 0, 0, 0);
+        assert!(!keyboard.caps_lock(), "解锁后该恢复");
+        assert_eq!(keyboard.text(30), "a");
+    }
 }
