@@ -1,0 +1,49 @@
+[package]
+name = "yl-ime"
+description = "yl 输入法：不依赖任何桌面的 Wayland 中文输入法"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "yl-ime"
+path = "src/main.rs"
+
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/yuliyl/yl-ime"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+thiserror = "1"
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+ab_glyph = "0.2"
+wayland-client = "0.31"
+wayland-scanner = "0.31"
+xkbcommon = { version = "0.9", features = ["wayland"] }
+
+yl-ime-proto = { path = "crates/yl-ime-proto" }
+yl-ime-engine = { path = "crates/yl-ime-engine" }
+yl-ime-ui = { path = "crates/yl-ime-ui" }
+yl-ime-wayland = { path = "crates/yl-ime-wayland" }
+
+[dependencies]
+yl-ime-wayland.workspace = true
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

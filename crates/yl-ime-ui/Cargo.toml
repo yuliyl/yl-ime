@@ -1,0 +1,13 @@
+[package]
+name = "yl-ime-ui"
+description = "候选窗绘制：圆角面板、文字排版、预乘 ARGB8888 位图"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ab_glyph.workspace = true
+serde.workspace = true
+thiserror.workspace = true

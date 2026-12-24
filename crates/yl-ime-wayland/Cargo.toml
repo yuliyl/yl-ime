@@ -1,0 +1,17 @@
+[package]
+name = "yl-ime-wayland"
+description = "Wayland 前端：绑协议、抓键盘、虚拟键盘回灌、候选窗表面"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+libc.workspace = true
+thiserror.workspace = true
+wayland-client.workspace = true
+xkbcommon.workspace = true
+yl-ime-engine.workspace = true
+yl-ime-proto.workspace = true
+yl-ime-ui.workspace = true

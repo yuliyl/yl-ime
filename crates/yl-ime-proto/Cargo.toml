@@ -1,0 +1,14 @@
+[package]
+name = "yl-ime-proto"
+description = "input-method-unstable-v2 与 virtual-keyboard-unstable-v1 的 Rust 绑定"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wayland-client.workspace = true
+wayland-scanner.workspace = true
+wayland-backend = "0.3"
+bitflags = "2"
