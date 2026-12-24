@@ -352,9 +352,16 @@ impl App {
             return;
         }
         // 组字串按音节插 `'`，交给应用画在光标处的文本流里，和 Win11 一致。
+        //
+        // 光标报在组字串**末尾**（`cursor_begin == cursor_end == 字节长度`），
+        // 与 fcitx5 的做法一致：`waylandimserverv2.cpp` 里
+        // `cursorStart = cursorEnd = preedit.textLength()`。协议里
+        // `cursor_begin..cursor_end` 是一段区间，两端相等才是「一个插入点」；
+        // 报成 `0..长度` 等于把整串标成选区，应用会把光标画在串首，看起来
+        // 就是「文字跑到光标后面」。
         let preedit = self.engine.preedit();
         let end = preedit.len() as i32;
-        input_method.set_preedit_string(preedit, 0, end);
+        input_method.set_preedit_string(preedit, end, end);
         input_method.commit(self.serial);
     }
 
