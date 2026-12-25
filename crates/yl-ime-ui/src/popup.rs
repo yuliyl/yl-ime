@@ -135,18 +135,16 @@ impl Popup {
 
         let mut bitmap = Bitmap::new(width as u32, height as u32);
         let radius = theme.radius * scale;
-        bitmap.fill_round_rect(0.0, 0.0, width, height, radius, theme.border);
-        bitmap.fill_round_rect(
-            1.0,
-            1.0,
-            width - 2.0,
-            height - 2.0,
-            (radius - 1.0).max(0.0),
-            theme.panel,
-        );
+        // 描边与强调条属于面板本身，随不透明度一起淡出，归零时窗里只剩文字。
+        let border = Color::scale(theme.border, theme.opacity);
+        let inner_radius = (radius - 1.0).max(0.0);
+        bitmap.fill_round_rect(0.0, 0.0, width, height, radius, border);
+        // 描边铺的是整块实心，抠掉内圈才只剩一圈；否则半透明面板会被它染灰。
+        bitmap.clear_round_rect(1.0, 1.0, width - 2.0, height - 2.0, inner_radius);
+        bitmap.fill_round_rect(1.0, 1.0, width - 2.0, height - 2.0, inner_radius, theme.panel);
 
         // 竖线贴左边框撑满，圆角处按面板圆角裁切，否则会戳出面板。
-        bitmap.fill_left_stripe(stripe, radius, theme.stripe);
+        bitmap.fill_left_stripe(stripe, radius, Color::scale(theme.stripe, theme.opacity));
 
         let baseline = pad + ascent;
         let mut x = lead;
@@ -289,5 +287,33 @@ mod tests {
             "宽度 {} 容不下箭头",
             one.width
         );
+    }
+
+    /// 不透明度只淡出面板本身，文字照旧；归零时面板完全透明，不留灰底。
+    #[test]
+    fn opacity_fades_panel_without_grey_wash() {
+        let mut theme = Theme::default();
+        let mut popup = Popup::new(theme.clone()).expect("加载系统字体");
+        let words = ["这", "是"];
+        let opaque = popup
+            .render(&words, Some(0), Pages::ONE, 1.0)
+            .expect("有候选应出图");
+        let (px, py) = (opaque.width as usize - 4, opaque.height as usize / 2);
+        let probe = py * opaque.width as usize + px;
+        assert_eq!(opaque.pixels[probe], theme.panel, "不透明时面板应是原色");
+
+        theme.set_opacity(0.5);
+        popup.set_theme(theme.clone());
+        let half = popup
+            .render(&words, Some(0), Pages::ONE, 1.0)
+            .expect("有候选应出图");
+        assert_eq!(half.pixels[probe], theme.panel, "半透明面板不该被描边染灰");
+
+        theme.set_opacity(0.0);
+        popup.set_theme(theme);
+        let clear = popup
+            .render(&words, Some(0), Pages::ONE, 1.0)
+            .expect("有候选应出图");
+        assert_eq!(clear.pixels[probe], 0, "不透明度归零时面板应完全透明");
     }
 }

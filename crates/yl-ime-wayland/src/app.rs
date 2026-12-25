@@ -10,8 +10,8 @@ use std::time::Instant;
 
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::{
-    wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm,
-    wl_shm_pool, wl_surface,
+    wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat,
+    wl_shm, wl_shm_pool, wl_surface,
 };
 use wayland_client::backend::WaylandError;
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
@@ -198,6 +198,8 @@ pub(crate) struct App {
     /// 外观设置浮层内容；字体在首次右键时加载。
     settings: Option<Settings>,
     panel: Option<Panel>,
+    /// 拖动滑杆时候选窗的重绘也并到帧节拍里，这里记一笔待补。
+    popup_dirty: bool,
 
     popup: Popup,
     engine: Engine,
@@ -243,6 +245,7 @@ impl App {
             pointer: None,
             settings: None,
             panel: None,
+            popup_dirty: false,
             popup: Popup::new(config::load_theme())?,
             engine: Engine::new(PAGE),
             punct: Punct::new(),
@@ -326,9 +329,14 @@ impl App {
     }
 
     fn deactivate(&mut self, qh: &QueueHandle<Self>) {
+        debug_log("收到 deactivate");
         self.active = false;
         self.engine.clear();
         self.consumed.clear();
+        // 不释放抓取会让键盘继续被吞：输入法已失活，按键却仍到不了应用。
+        if let Some(grab) = self.grab.take() {
+            grab.release();
+        }
         self.hide(qh);
     }
 
@@ -371,6 +379,10 @@ impl App {
 
     /// 直接上屏一段文本，不经过候选；标点与引号走这条。
     fn insert(&mut self, text: &str, qh: &QueueHandle<Self>) {
+        debug_log(format!(
+            "上屏 {text:?} active={} serial={}",
+            self.active, self.serial
+        ));
         if self.active && !text.is_empty() {
             if let Some(input_method) = &self.input_method {
                 input_method.set_preedit_string(String::new(), 0, 0);
@@ -716,7 +728,7 @@ impl App {
                     }
                 } else if self.panel.is_some() {
                     // 表面存在即视为打开中。
-                    self.close_settings();
+                    self.close_settings(qh);
                 } else {
                     self.open_settings(qh, x, y, edge, inset, reserve);
                 }
@@ -804,7 +816,7 @@ impl App {
     /// 收起浮层：先播收回动画，播完再销毁表面。
     ///
     /// 配置即时生效，点色板、拖动松手、指针离开各落一次盘，此处只负责画面收回。
-    fn close_settings(&mut self) {
+    fn close_settings(&mut self, qh: &QueueHandle<Self>) {
         let Some(panel) = self.panel.as_ref() else {
             return;
         };
@@ -813,6 +825,7 @@ impl App {
         if !animatable {
             self.panel = None;
             config::save_theme(self.popup.theme());
+            self.flush_popup(qh);
             return;
         }
         if let Some(panel) = self.panel.as_mut() {
@@ -837,8 +850,18 @@ impl App {
         if gone {
             // 收回动画结束：拆除表面，配置已落盘。
             self.panel = None;
+            self.flush_popup(qh);
             return;
         }
+        // 上一帧还在合成器手里就先不画：整块重绘要几毫秒，逐条指针事件跑一遍
+        // 会把事件队列堵住，滑杆反而跟不上指针。这里只记一笔，等帧回调再补。
+        if !self.panel.as_ref().is_some_and(Panel::ready) {
+            if let Some(panel) = self.panel.as_mut() {
+                panel.request();
+            }
+            return;
+        }
+        self.flush_popup(qh);
         let Some(panel) = self.panel.as_mut() else {
             return;
         };
@@ -851,7 +874,7 @@ impl App {
             panel.drag.is_some(),
             self.scale as f32,
         );
-        panel.draw(&shm, qh, &bitmap);
+        panel.draw(&shm, qh, bitmap);
     }
 
     fn apply_background(&mut self, bg: [u8; 3], qh: &QueueHandle<Self>) {
@@ -879,7 +902,8 @@ impl App {
         let mut theme = self.popup.theme().clone();
         theme.set_opacity(opacity);
         self.popup.set_theme(theme);
-        self.render(qh);
+        // 拖动期间候选窗的重绘并到帧节拍里，避免每条指针事件都提交一次。
+        self.popup_dirty = true;
         self.paint_settings(qh);
     }
 
@@ -888,8 +912,30 @@ impl App {
         let mut theme = self.popup.theme().clone();
         theme.set_font_px(px);
         self.popup.set_theme(theme);
-        self.render(qh);
+        self.popup_dirty = true;
         self.paint_settings(qh);
+    }
+
+    /// 补画拖动期间欠下的候选窗重绘，一帧至多一次。
+    fn flush_popup(&mut self, qh: &QueueHandle<Self>) {
+        if std::mem::take(&mut self.popup_dirty) {
+            self.render(qh);
+        }
+    }
+
+    /// 合成器交出下一帧：浮层若还积着一次更新，这时补画。
+    fn panel_frame_done(&mut self, callback: &wl_callback::WlCallback, qh: &QueueHandle<Self>) {
+        let Some(panel) = self.panel.as_mut() else {
+            return;
+        };
+        if !panel.take_frame(callback) {
+            return;
+        }
+        let dirty = panel.take_dirty();
+        if dirty {
+            self.paint_settings(qh);
+        }
+        self.flush_popup(qh);
     }
 
     /// 指针是否落在设置浮层上。事件坐标为逻辑坐标，命中测试用物理像素；抽屉
@@ -954,14 +1000,20 @@ impl App {
         // 拖滑杆只看横坐标。
         if let Some(drag) = self.panel.as_ref().and_then(|panel| panel.drag) {
             match drag {
+                // 值没变就不重画：字号取整后同一格内的移动、以及不透明度的重复
+                // 采样都会落在这里，省掉整帧重绘。
                 Hit::Opacity => {
                     if let Some(opacity) = self.panel_opacity(x) {
-                        self.apply_opacity(opacity, qh);
+                        if (opacity - self.popup.theme().opacity).abs() > f32::EPSILON {
+                            self.apply_opacity(opacity, qh);
+                        }
                     }
                 }
                 Hit::Font => {
                     if let Some(px) = self.panel_font(x) {
-                        self.apply_font(px, qh);
+                        if (px - self.popup.theme().font_px).abs() > f32::EPSILON {
+                            self.apply_font(px, qh);
+                        }
                     }
                 }
                 Hit::Swatch(_) | Hit::AccentSwatch(_) => {}
@@ -1233,6 +1285,22 @@ impl Dispatch<wl_buffer::WlBuffer, ()> for App {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, ()> for App {
+    fn event(
+        app: &mut Self,
+        callback: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        let wl_callback::Event::Done { .. } = event else {
+            return;
+        };
+        app.panel_frame_done(callback, qh);
     }
 }
 

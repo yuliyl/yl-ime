@@ -9,7 +9,7 @@
 use std::time::Instant;
 
 use wayland_client::backend::ObjectId;
-use wayland_client::protocol::{wl_compositor, wl_shm, wl_surface};
+use wayland_client::protocol::{wl_callback, wl_compositor, wl_shm, wl_surface};
 use wayland_client::{Proxy, QueueHandle};
 
 use yl_ime_proto::layer_shell::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
@@ -35,6 +35,10 @@ pub struct Panel {
     pub hover: Option<Hit>,
     /// 正在拖哪条滑杆，`None` 表示没在拖。
     pub drag: Option<Hit>,
+    /// 已挂出、尚未回调的帧：合成器还在用上一帧时，新的绘制先挂在这里。
+    frame: Option<wl_callback::WlCallback>,
+    /// 挂起期间又来了新内容。
+    dirty: bool,
 }
 
 impl Panel {
@@ -65,6 +69,8 @@ impl Panel {
             drawer: Drawer::new(),
             hover: None,
             drag: None,
+            frame: None,
+            dirty: false,
         }
     }
 
@@ -183,7 +189,24 @@ impl Panel {
         (x - dx, y - dy)
     }
 
+    /// 上一帧是否已被合成器取走。
+    ///
+    /// 未取走时不该开始绘制：指针事件按输入设备频率到达，逐条重画会把提交堆到
+    /// 没人看的帧上，滑杆反而跟不上指针。
+    pub fn ready(&self) -> bool {
+        self.frame.is_none()
+    }
+
+    /// 记一笔待补绘制，等这一帧上屏后的回调再画。
+    pub fn request(&mut self) {
+        self.dirty = true;
+    }
+
     pub fn draw(&mut self, shm: &wl_shm::WlShm, qh: &QueueHandle<App>, bitmap: &Bitmap) {
+        if !self.ready() {
+            self.request();
+            return;
+        }
         // 动画期间把整块内容平移出去；表面尺寸不动，裁切交给位图边界。
         let (dx, dy) = self.offset();
         let stale = self.slot.as_ref().map_or(true, |slot| {
@@ -206,13 +229,34 @@ impl Panel {
         self.surface.attach(Some(&buffer), 0, 0);
         self.surface
             .damage(0, 0, bitmap.width as i32, bitmap.height as i32);
+        // 回调要在 commit 之前挂，才对得上这一帧的呈现时刻。
+        self.frame = Some(self.surface.frame(qh, ()));
         self.surface.commit();
+        self.dirty = false;
         self.visible = true;
+    }
+
+    /// 收下合成器交回的帧回调；不是本表面挂出的那一只就返回 `false`。
+    pub fn take_frame(&mut self, callback: &wl_callback::WlCallback) -> bool {
+        let mine = self
+            .frame
+            .as_ref()
+            .is_some_and(|frame| frame.id() == callback.id());
+        if mine {
+            self.frame = None;
+        }
+        mine
+    }
+
+    /// 上一帧之后是否还积着一次没画的新内容。
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
     }
 }
 
 impl Drop for Panel {
     fn drop(&mut self) {
+        self.frame = None;
         self.layer.destroy();
         self.surface.destroy();
         self.slot = None;

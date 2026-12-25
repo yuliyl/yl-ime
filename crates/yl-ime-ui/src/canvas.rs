@@ -63,6 +63,11 @@ impl Bitmap {
             return;
         }
         let dst = &mut self.pixels[(y as usize) * (self.width as usize) + (x as usize)];
+        // 不透明色在覆盖率满格时结果就是它本身，省掉混合的乘加。
+        if coverage >= 1.0 && color >> 24 == 0xff {
+            *dst = color;
+            return;
+        }
         let src = Color::scale(color, coverage);
         let keep = 1.0 - Color::alpha(src);
         let mixed = Color::premul_add(src, Color::scale(*dst, keep));
@@ -85,21 +90,47 @@ impl Bitmap {
         let radius = radius.max(0.0).min(width / 2.0).min(height / 2.0);
         let cx = x + width / 2.0;
         let cy = y + height / 2.0;
-        let half_w = width / 2.0;
-        let half_h = height / 2.0;
+        let flat_w = width / 2.0 - radius;
+        let flat_h = height / 2.0 - radius;
 
         let left = (x - 1.0).floor() as i32;
         let top = (y - 1.0).floor() as i32;
         let right = (x + width + 1.0).ceil() as i32;
         let bottom = (y + height + 1.0).ceil() as i32;
-
         for py in top..bottom {
+            let qy = (py as f32 + 0.5 - cy).abs() - flat_h;
             for px in left..right {
-                let sample_x = px as f32 + 0.5;
-                let sample_y = py as f32 + 0.5;
-                let distance =
-                    rounded_rect_distance(sample_x - cx, sample_y - cy, half_w, half_h, radius);
-                self.blend(px, py, color, 0.5 - distance);
+                let qx = (px as f32 + 0.5 - cx).abs() - flat_w;
+                self.blend(px, py, color, rounded_coverage(qx, qy, radius));
+            }
+        }
+    }
+
+    /// 按圆角矩形擦除，边缘按覆盖率衰减；用于先铺描边再抠掉内圈。
+    pub fn clear_round_rect(&mut self, x: f32, y: f32, width: f32, height: f32, radius: f32) {
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        let radius = radius.max(0.0).min(width / 2.0).min(height / 2.0);
+        let cx = x + width / 2.0;
+        let cy = y + height / 2.0;
+        let flat_w = width / 2.0 - radius;
+        let flat_h = height / 2.0 - radius;
+
+        let left = (x - 1.0).floor() as i32;
+        let top = (y - 1.0).floor() as i32;
+        let right = (x + width + 1.0).ceil() as i32;
+        let bottom = (y + height + 1.0).ceil() as i32;
+        for py in top.max(0)..bottom.min(self.height as i32) {
+            let qy = (py as f32 + 0.5 - cy).abs() - flat_h;
+            for px in left.max(0)..right.min(self.width as i32) {
+                let qx = (px as f32 + 0.5 - cx).abs() - flat_w;
+                let coverage = rounded_coverage(qx, qy, radius).clamp(0.0, 1.0);
+                if coverage <= 0.0 {
+                    continue;
+                }
+                let index = py as usize * self.width as usize + px as usize;
+                self.pixels[index] = Color::scale(self.pixels[index], 1.0 - coverage);
             }
         }
     }
@@ -184,6 +215,33 @@ impl Bitmap {
         }
     }
 
+    /// 凸四边形，每像素 4×4 子采样；顶点按环绕顺序给出。
+    pub fn fill_quad(&mut self, points: [(f32, f32); 4], color: u32) {
+        const SUB: i32 = 4;
+        let total = (SUB * SUB) as f32;
+        let left = points.iter().fold(f32::INFINITY, |acc, p| acc.min(p.0)).floor() as i32;
+        let top = points.iter().fold(f32::INFINITY, |acc, p| acc.min(p.1)).floor() as i32;
+        let right = points.iter().fold(f32::NEG_INFINITY, |acc, p| acc.max(p.0)).ceil() as i32;
+        let bottom = points.iter().fold(f32::NEG_INFINITY, |acc, p| acc.max(p.1)).ceil() as i32;
+        for py in top..bottom {
+            for px in left..right {
+                let mut hits = 0;
+                for sy in 0..SUB {
+                    for sx in 0..SUB {
+                        let x = px as f32 + (sx as f32 + 0.5) / SUB as f32;
+                        let y = py as f32 + (sy as f32 + 0.5) / SUB as f32;
+                        if in_quad(x, y, &points) {
+                            hits += 1;
+                        }
+                    }
+                }
+                if hits > 0 {
+                    self.blend(px, py, color, hits as f32 / total);
+                }
+            }
+        }
+    }
+
     /// 画一段覆盖度字形，`baseline` 是基线所在的像素行。
     #[allow(clippy::too_many_arguments)]
     pub fn draw_glyph(
@@ -219,6 +277,32 @@ fn in_triangle(x: f32, y: f32, a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> b
     let negative = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
     let positive = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
     !(negative && positive)
+}
+
+/// 点是否落在凸四边形里（含边界）：相对四条边的叉积同号即可。
+fn in_quad(x: f32, y: f32, points: &[(f32, f32); 4]) -> bool {
+    let mut negative = false;
+    let mut positive = false;
+    for index in 0..4 {
+        let a = points[index];
+        let b = points[(index + 1) % 4];
+        let cross = (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0);
+        negative |= cross < 0.0;
+        positive |= cross > 0.0;
+    }
+    !(negative && positive)
+}
+
+/// 圆角矩形边缘覆盖率；`qx`、`qy` 是像素中心相对「内缩半径后的矩形」的偏移。
+fn rounded_coverage(qx: f32, qy: f32, radius: f32) -> f32 {
+    // 只有圆角那一小块要开方，直边与内部走一维距离。
+    let distance = match (qx > 0.0, qy > 0.0) {
+        (true, true) => qx.hypot(qy) - radius,
+        (true, false) => qx - radius,
+        (false, true) => qy - radius,
+        (false, false) => qx.max(qy) - radius,
+    };
+    0.5 - distance
 }
 
 fn rounded_rect_distance(dx: f32, dy: f32, half_w: f32, half_h: f32, radius: f32) -> f32 {
@@ -334,5 +418,23 @@ mod tests {
         assert_eq!(shifted.pixels[0], 0);
         let out = bitmap.shifted(-1, 0);
         assert!(out.pixels.iter().all(|p| *p == 0), "推出边界的像素应当消失");
+    }
+
+    /// 先铺描边再抠内圈：中心清空，边缘留一圈。
+    #[test]
+    fn clear_round_rect_keeps_the_ring() {
+        let mut bitmap = Bitmap::new(20, 20);
+        bitmap.fill_round_rect(
+            0.0,
+            0.0,
+            20.0,
+            20.0,
+            6.0,
+            Color::from_rgba(255, 255, 255, 255),
+        );
+        bitmap.clear_round_rect(1.0, 1.0, 18.0, 18.0, 5.0);
+        assert_eq!(bitmap.pixels[10 * 20 + 10], 0, "内圈应被擦干净");
+        assert_eq!(bitmap.pixels[20 + 10], 0, "紧贴描边内侧也要擦掉");
+        assert_ne!(bitmap.pixels[10], 0, "外圈描边应保留");
     }
 }
